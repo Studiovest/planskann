@@ -8,7 +8,7 @@ Options -Indexes
   RewriteRule .* - [F,L]
   # Some hosts drop the Authorization header before PHP sees it.
   RewriteRule .* - [E=HTTP_AUTHORIZATION:%{HTTP:Authorization}]
-  RewriteRule ^(lib|store|cli|config)\.php$ - [F,L]
+  RewriteRule ^(lib|store|cli|config|secret.*)\.php$ - [F,L]
   RewriteRule ^(styles\.json|data\.htaccess|data(/.*)?)$ - [F,L]
   RewriteRule ^v1/.*$ index.php [L]
 </IfModule>

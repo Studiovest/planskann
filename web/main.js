@@ -135,15 +135,17 @@ async function invitation(t) {
   app.innerHTML = `<div class="login">${topo}<form class="dlg"><h2>Velkommen til ${h(i.organisation)}</h2><label class="l">Navn<input type="text" name="name" autocomplete="name" required></label><label class="l">E-post<input type="email" name="email" autocomplete="username" required value="${h(i.email)}" ${i.email ? 'readonly' : ''}></label><label class="l">Velg passord (minst 10 tegn)<input type="password" name="password" autocomplete="new-password" minlength="10" maxlength="72" required></label><button class="btn acc">Opprett bruker</button></form></div>`;
   $('.login form').onsubmit = e => { e.preventDefault(); run(async () => { await api('invite/' + enc(t), { method: 'POST', json: Object.fromEntries(new FormData(e.target)) }); location.hash = '#/'; }, e.submitter); };
 }
-function setup() {
-  app.innerHTML = `<div class="login">${topo}<form class="dlg"><h2>Sett opp Planskann</h2><label class="l">Oppsettsnøkkel<input type="password" name="key" autocomplete="off" required></label><label class="l">Firmanavn<input type="text" name="name" required></label><button class="btn acc">Fortsett</button></form></div>`;
+async function setup() {
+  const { setup: how } = await api('health'); if (!how) { location.hash = '#/'; return route(); }
+  const field = how === 'password' ? '<label class="l">Passordet til databasen<input type="password" name="password" autocomplete="off" required></label>' : '<label class="l">Oppsettsnøkkel<input type="password" name="key" autocomplete="off" required></label>';
+  app.innerHTML = `<div class="login">${topo}<form class="dlg"><h2>Sett opp Planskann</h2>${how === 'password' ? '<p>Skriv passordet du valgte da du opprettet databasen hos webhotellet.</p>' : ''}${field}<label class="l">Firmanavn<input type="text" name="name" required></label><button class="btn acc">Fortsett</button></form></div>`;
   $('.login form').onsubmit = e => { e.preventDefault(); run(async () => { const r = await api('setup', { method: 'POST', json: Object.fromEntries(new FormData(e.target)) }); location.hash = r.path.slice(1); }, e.submitter); };
 }
 async function route() {
   const k = ++seq, [, a = '', b] = location.hash.split('/').map(decodeURIComponent); const l = leave; leave = null; layer.innerHTML = ''; if (l) await l(); if (k !== seq) return;
   if (a === 'invitasjon' && b) return invitation(b); if (a === 'oppsett') return setup();
   try {
-    if (!me) { try { me = await api('me'); } catch (e) { if (e.status === 401) return login(); throw e; } }
+    if (!me) { try { me = await api('me'); } catch (e) { if (e.status === 401 && !(await api('health')).setup) return login(); if ([401, 503].includes(e.status)) return setup(); throw e; } }
     if (a === 'rediger') await editor(b, k); else if (a === 'stil') await styleEditor(b, k);
     else { list = await api('projects'); if (!a || a === 'prosjekter') { if (await drawScans(list)) list = await api('projects'); } if (k !== seq) return; if (a === 'prosjekter') projects(b); else if (a === 'prosjekt') await project(b, k); else if (a === 'stiler') await stylesPage(k); else if (a === 'iphone') phone(); else if (a === 'innstillinger') await settings(k); else overview(); }
     if (k === seq && !['rediger', 'stil'].includes(a)) scrollTo(0, 0);

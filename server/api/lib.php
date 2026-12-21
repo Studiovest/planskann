@@ -5,9 +5,21 @@ declare(strict_types=1);
 final class ApiError extends RuntimeException {
   public function __construct(public int $status, string $message, public array $extra = []) { parent::__construct($message); }
 }
+/** Holds the database password when it was entered on the setup page instead of in config.php. */
+function secret_file(): string { return getenv('PLANSKANN_SECRET') ?: __DIR__ . '/secret.php'; }
+function save_secret(array $v): void {
+  $f = secret_file(); $t = $f . '.' . bin2hex(random_bytes(4)) . '.php';
+  if (file_put_contents($t, '<?php return ' . var_export($v, true) . ";\n") === false || !chmod($t, 0600) || !rename($t, $f)) throw new RuntimeException('Kan ikke lagre oppsettet');
+  if (function_exists('opcache_invalidate')) @opcache_invalidate($f, true);
+}
+/** Limits guessing before there is a database to count in. */
+function file_limit(string $name, int $max): void {
+  $h = fopen(data_dir() . "/$name.json", 'c+'); flock($h, LOCK_EX); $t = array_values(array_filter((array)json_decode((string)stream_get_contents($h), true), fn($x) => $x > time() - 900)); $t[] = time();
+  ftruncate($h, 0); rewind($h); fwrite($h, json_encode($t)); fclose($h); if (count($t) > $max) throw new ApiError(429, 'For mange forsøk. Vent et kvarter.');
+}
 function cfg(string $k, mixed $default = null): mixed {
   static $c = null;
-  if ($c === null) { $f = getenv('PLANSKANN_CONFIG') ?: __DIR__ . '/config.php'; $c = is_file($f) ? (array)(require $f) : []; }
+  if ($c === null) { $f = getenv('PLANSKANN_CONFIG') ?: __DIR__ . '/config.php'; $c = is_file($f) ? (array)(require $f) : []; if (is_file(secret_file())) $c += (array)(require secret_file()); }
   $v = $c[$k] ?? getenv('PLANSKANN_' . $k);
   return $v === false || $v === null || $v === '' ? $default : $v;
 }

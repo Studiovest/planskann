@@ -7,10 +7,10 @@ final class Store {
   private bool $lite;
   private const LIST = 'id,ref,address,postcode,city,unit,first_floor,style,status,rev,scan_at,scan_new,needs_draw,warnings,created,updated,(plan IS NOT NULL) AS has_plan';
 
-  public function __construct() {
+  public function __construct(?string $password = null) {
     $this->lite = cfg('DB_DRIVER') === 'sqlite';
     $this->db = $this->lite ? new PDO('sqlite:' . data_dir() . '/planskann.sqlite')
-      : new PDO('mysql:host=' . cfg('DB_HOST', 'localhost') . ';dbname=' . cfg('DB_NAME', '') . ';charset=utf8mb4', (string)cfg('DB_USER', ''), (string)cfg('DB_PASSWORD', ''), [PDO::ATTR_TIMEOUT => 8, PDO::MYSQL_ATTR_FOUND_ROWS => true]);
+      : new PDO('mysql:host=' . cfg('DB_HOST', 'localhost') . ';dbname=' . cfg('DB_NAME', '') . ';charset=utf8mb4', (string)cfg('DB_USER', ''), $password ?? (string)cfg('DB_PASSWORD', ''), [PDO::ATTR_TIMEOUT => 8, PDO::MYSQL_ATTR_FOUND_ROWS => true]);
     $this->db->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
     $this->db->setAttribute(PDO::ATTR_DEFAULT_FETCH_MODE, PDO::FETCH_ASSOC);
     if ($this->lite) $this->db->exec('PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000'); else $this->db->setAttribute(PDO::ATTR_EMULATE_PREPARES, false);
@@ -51,6 +51,7 @@ final class Store {
   // companies, users and keys
   public function org(string $id): ?array { return $this->one('SELECT * FROM ps_orgs WHERE id=?', $id); }
   public function hasOrgs(): bool { return (bool)$this->one('SELECT id FROM ps_orgs LIMIT 1'); }
+  public function hasUsers(): bool { return (bool)$this->one('SELECT id FROM ps_users LIMIT 1'); }
   public function addOrg(string $name): string { $id = uuid(); $this->run('INSERT INTO ps_orgs VALUES(?,?,?,?,?)', $id, $name, null, bin2hex(random_bytes(24)), now()); return $id; }
   public function invite(string $org, ?string $email): string { $t = token(); $this->run('INSERT INTO ps_invites VALUES(?,?,?,?)', sha($t), $org, $email, time() + 7 * 86400); return $t; }
   public function peekInvite(string $t): array { return $this->one('SELECT i.*, o.name AS org_name FROM ps_invites i JOIN ps_orgs o ON o.id=i.org WHERE i.hash=? AND i.expires>?', sha($t), time()) ?? throw new ApiError(404, 'Invitasjonen er brukt eller utløpt'); }

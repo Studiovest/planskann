@@ -44,23 +44,36 @@ function send_file(array $f): void {
   header('Content-Disposition: ' . ($f['kind'] === 'photo' ? 'inline' : 'attachment') . "; filename*=UTF-8''" . rawurlencode(str_replace('/', '-', $f['name']))); readfile(Store::path($f['id'])); exit;
 }
 
+function first_company(Store $db, string $name): string {
+  $old = $db->one('SELECT id FROM ps_orgs ORDER BY created LIMIT 1'); if ($old) { $db->run('DELETE FROM ps_invites WHERE org=?', $old['id']); $db->run('UPDATE ps_orgs SET name=? WHERE id=?', $name, $old['id']); return '/#/invitasjon/' . $db->invite($old['id'], null); }
+  $org = $db->addOrg($name);
+  // Client styles that came with the installation belong to the first company.
+  $f = getenv('PLANSKANN_STYLES') ?: __DIR__ . '/styles.json'; if (is_file($f)) foreach (json_decode((string)file_get_contents($f)) ?: [] as $s) $db->putStyle($org, cut($s->id, 80), json($s));
+  return '/#/invitasjon/' . $db->invite($org, null);
+}
 function route(): void {
   $path = (string)parse_url($_SERVER['REQUEST_URI'] ?? '', PHP_URL_PATH); $at = strpos($path, '/v1/'); if ($at === false) throw new ApiError(404, 'Finnes ikke');
   $seg = array_map('rawurldecode', explode('/', substr($path, $at + 4))); foreach ($seg as $x) if (!mb_check_encoding($x, 'UTF-8')) throw new ApiError(400, 'Ugyldig adresse');
   [$a, $b, $c, $d] = array_pad($seg, 4, ''); $m = $_SERVER['REQUEST_METHOD'] ?? 'GET';
   // Some web hosts block PUT and DELETE, so they can also be sent as POST with this header.
   $over = strtoupper($_SERVER['HTTP_X_HTTP_METHOD_OVERRIDE'] ?? ''); if ($m === 'POST' && in_array($over, ['PUT', 'DELETE'], true)) $m = $over;
+  if (cfg('DB_DRIVER') !== 'sqlite' && cfg('DB_PASSWORD') === null) {
+    // Fresh installation. Knowing the database password proves who owns it.
+    if ($a === 'health') out(['ok' => true, 'php' => PHP_VERSION, 'ready' => false, 'setup' => 'password']);
+    if ($a !== 'setup' || $m !== 'POST') throw new ApiError(503, 'Portalen er ikke satt opp ennå');
+    $i = input(4000); $pw = is_string($i->password ?? null) ? $i->password : ''; $name = cut($i->name ?? '', 100); if ($pw === '' || $name === '') throw new ApiError(400, 'Fyll ut begge feltene'); file_limit('setup', 10);
+    try { $db = new Store($pw); } catch (PDOException $e) { $no = (int)($e->errorInfo[1] ?? $e->getCode()); error_log("planskann: setup, database error $no"); if ($no === 1045) throw new ApiError(403, 'Feil passord, eller databasen finnes ikke ennå'); throw new ApiError(502, "Fikk ikke kontakt med databasen (feil $no)"); }
+    $path = $db->hasUsers() ? '/#/' : first_company($db, $name); save_secret(['DB_PASSWORD' => $pw]); out(['path' => $path], 201);
+  }
   $db = new Store(); $db->dailyCleanup((int)cfg('PHOTO_DAYS', 30)); $ip = $_SERVER['REMOTE_ADDR'] ?? '';
   $email = fn(mixed $e): string => mb_strtolower(trim(is_string($e) ? $e : ''));
 
-  if ($a === 'health') out(['ok' => true, 'php' => PHP_VERSION, 'ready' => $db->hasOrgs()]);
+  if ($a === 'health') out(['ok' => true, 'php' => PHP_VERSION, 'ready' => $db->hasUsers(), 'setup' => $db->hasUsers() ? null : (is_file(secret_file()) ? 'password' : 'key')]);
   if ($a === 'setup' && $m === 'POST') {
-    $db->limit("setup$ip", 10); $i = input(4000); $key = (string)cfg('SETUP_KEY', '');
-    if (strlen($key) < 20 || $db->hasOrgs() || !hash_equals($key, (string)($i->key ?? ''))) throw new ApiError(403, 'Oppsettet er allerede gjort, eller nøkkelen er feil');
-    $name = cut($i->name ?? '', 100); if ($name === '') throw new ApiError(400, 'Skriv navnet på firmaet'); $new = $db->addOrg($name);
-    // Client styles that came with the installation belong to the first company.
-    $f = getenv('PLANSKANN_STYLES') ?: __DIR__ . '/styles.json'; if (is_file($f)) foreach (json_decode((string)file_get_contents($f)) ?: [] as $s) $db->putStyle($new, cut($s->id, 80), json($s));
-    out(['path' => '/#/invitasjon/' . $db->invite($new, null)], 201);
+    // Stays open until the first user exists, in case the page is closed halfway.
+    $db->limit("setup$ip", 10); $i = input(4000); $saved = is_file(secret_file()); $key = (string)cfg($saved ? 'DB_PASSWORD' : 'SETUP_KEY', ''); $given = $saved ? ($i->password ?? '') : ($i->key ?? '');
+    if (strlen($key) < ($saved ? 1 : 20) || $db->hasUsers() || !is_string($given) || !hash_equals($key, $given)) throw new ApiError(403, 'Oppsettet er allerede gjort, eller det du skrev er feil');
+    $name = cut($i->name ?? '', 100); if ($name === '') throw new ApiError(400, 'Skriv navnet på firmaet'); out(['path' => first_company($db, $name)], 201);
   }
   if ($a === 'pair' && $m === 'POST') { $db->limit("pair$ip", 30); $i = input(2000); $o = $db->useCode(strtoupper(cut($i->code ?? '', 40))); if (!$o) throw new ApiError(403, 'Koden er ugyldig eller utløpt'); out(['key' => $db->addKey($o, cut($i->device ?? '', 80) ?: 'iPhone', 'phone'), 'organisation' => $db->org($o)['name']]); }
   if ($a === 'login' && $m === 'POST') {
@@ -112,6 +125,6 @@ function route(): void {
   }
   throw new ApiError(404, 'Finnes ikke');
 }
-ini_set('display_errors', '0'); header('X-Content-Type-Options: nosniff');
+ini_set('display_errors', '0'); ini_set('zend.exception_ignore_args', '1'); header('X-Content-Type-Options: nosniff');
 set_error_handler(function (int $n, string $s, string $f, int $l): bool { if (error_reporting() & $n) throw new ErrorException($s, 0, $n, $f, $l); return false; }, E_ALL & ~E_DEPRECATED);
 try { route(); } catch (ApiError $e) { out(['error' => $e->getMessage()] + $e->extra, $e->status); } catch (Throwable $e) { error_log('planskann: ' . $e); out(['error' => 'Noe gikk galt'], 500); }

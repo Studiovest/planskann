@@ -33,7 +33,7 @@ Plain hosting with Apache, PHP 8.0 or newer and MariaDB is enough. Nothing runs 
 
 1. `npm run build`, then upload everything in `dist/site/`, including the `.htaccess` files, to the folder of the subdomain.
 2. Copy `server/config.sample.php` to `api/config.php` on the host and fill it in. Tables start with `ps_` and are created on the first visit.
-3. Open `/#/oppsett`, enter `SETUP_KEY` and create the first user. Then empty `SETUP_KEY`.
+3. Open the site. The setup page asks for the database password and creates the first user. If the password is in `config.php`, it asks for `SETUP_KEY` instead.
 4. More companies are added over SSH: `php api/cli.php add-client "Company" name@example.no`
 
 Back up the database and `DATA_DIR` together. The iPhone app refuses plain HTTP.

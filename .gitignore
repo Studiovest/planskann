@@ -2,6 +2,7 @@ node_modules/
 dist/
 server/index.html
 server/api/config.php
+server/api/secret*.php
 server/api/data/
 styles/
 ios/*.xcodeproj/
