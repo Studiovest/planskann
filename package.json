@@ -1,0 +1,16 @@
+{
+  "name": "planskann",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "node build.mjs",
+    "test": "node --test engine/test/*.test.js server/test/*.test.js",
+    "server": "node server/server.js"
+  },
+  "dependencies": { "clipper-lib": "^6.4.2" },
+  "devDependencies": {
+    "@fontsource/almarai": "*", "@fontsource/playfair-display": "*", "@fontsource/libre-baskerville": "*",
+    "@fontsource/inter": "*", "@fontsource/montserrat": "*", "@fontsource/lora": "*", "esbuild": "*"
+  }
+}

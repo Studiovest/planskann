@@ -1,0 +1,20 @@
+# Signed build to TestFlight. Requires an Apple Developer account and an App Store Connect key
+# saved in Codemagic under the integration name "planskann".
+workflows:
+  testflight:
+    name: iPhone til TestFlight
+    instance_type: mac_mini_m2
+    max_build_duration: 40
+    integrations: { app_store_connect: planskann }
+    environment:
+      node: 22
+      xcode: latest
+      ios_signing: { distribution_type: app_store, bundle_identifier: no.studiovest.planskann }
+    scripts:
+      - { name: Editor, script: "npm ci && npm run build && npm test" }
+      - { name: Prosjekt, script: "brew install xcodegen && cd ios && xcodegen generate" }
+      - { name: Signering, script: xcode-project use-profiles --project ios/Planskann.xcodeproj }
+      - { name: Versjon, script: "cd ios && agvtool new-version -all $BUILD_NUMBER" }
+      - { name: Bygg, script: xcode-project build-ipa --project ios/Planskann.xcodeproj --scheme Planskann }
+    artifacts: [build/ios/ipa/*.ipa]
+    publishing: { app_store_connect: { auth: integration, submit_to_testflight: false } }

@@ -1,0 +1,18 @@
+# Tests the engine and server, then compiles the iPhone app on a Mac. Needs no Apple account.
+name: check
+on: [push, workflow_dispatch]
+permissions: { contents: read }
+jobs:
+  web:
+    runs-on: ubuntu-latest
+    steps: [{ uses: actions/checkout@v4 }, { uses: actions/setup-node@v4, with: { node-version: 22 } }, { run: npm ci }, { run: npm run build }, { run: npm test }]
+  ios:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - run: npm ci && npm run build
+      - run: brew install xcodegen && cd ios && xcodegen generate
+      - run: cd ios && xcodebuild -project Planskann.xcodeproj -scheme Planskann -sdk iphoneos -destination 'generic/platform=iOS' CODE_SIGNING_ALLOWED=NO build | tail -80; exit ${PIPESTATUS[0]}
+        shell: bash

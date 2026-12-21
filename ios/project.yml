@@ -1,0 +1,24 @@
+name: Planskann
+options: { bundleIdPrefix: no.studiovest, deploymentTarget: { iOS: "17.0" }, createIntermediateGroups: true }
+settings:
+  base: { SWIFT_VERSION: "5.0", MARKETING_VERSION: "0.1.0", CURRENT_PROJECT_VERSION: "1", TARGETED_DEVICE_FAMILY: "1", CODE_SIGN_STYLE: Automatic }
+targets:
+  Planskann:
+    type: application
+    platform: iOS
+    sources: [Planskann]
+    settings: { base: { PRODUCT_BUNDLE_IDENTIFIER: no.studiovest.planskann, ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon, SUPPORTS_MACCATALYST: NO } }
+    info:
+      path: Planskann/Info.plist
+      properties:
+        CFBundleDisplayName: Planskann
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        CFBundleDevelopmentRegion: nb
+        UILaunchScreen: {}
+        UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
+        UIRequiredDeviceCapabilities: [arm64, arkit]
+        ITSAppUsesNonExemptEncryption: false
+        NSCameraUsageDescription: Kameraet brukes til å skanne rommene og lage plantegningen.
+        NSLocationWhenInUseUsageDescription: Posisjonen brukes bare til å finne adressen til boligen.
+        CFBundleURLTypes: [{ CFBundleURLName: no.studiovest.planskann, CFBundleURLSchemes: [planskann] }]

@@ -1,0 +1,10 @@
+node_modules/
+dist/
+server/data/
+ios/*.xcodeproj/
+ios/.build/
+ios/Planskann/Info.plist
+.DS_Store
+styles/offices.json
+ios/Planskann/Resources/studio.html
+server/public/studio.html
