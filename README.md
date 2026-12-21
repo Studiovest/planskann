@@ -5,7 +5,7 @@ Floor plans from an iPhone scan, in two parts:
 - **iPhone app:** address, scanning, history, and sending the scan in.
 - **Web app:** projects, floor plan editor, client styles, delivery and settings. Made for a PC.
 
-Each scan is turned into a drawing when it arrives. You correct it in the web app and deliver one JPG per floor.
+Each scan is turned into a drawing the first time the web app sees it. You correct it in the web app and deliver one JPG per floor.
 
 | Folder | Contents |
 | --- | --- |
@@ -16,24 +16,27 @@ Each scan is turned into a drawing when it arrives. You correct it in the web ap
 | `server/` | API, logins, storage and signed webhooks |
 | `docs/PORTAL-API.md` | API for other portals |
 
-## Run
+## Run locally
 
-Node 22.13 or newer.
+Node 22 to build, PHP 8.0 or newer to serve.
 
     npm install
     npm run build
     npm test
-    node server/server.js add-client "Company" name@example.no   # prints a link for the first user
-    npm run server                                               # http://127.0.0.1:8080
+    PLANSKANN_DB_DRIVER=sqlite npm run server      # http://127.0.0.1:8080
 
-| Setting | Meaning |
-| --- | --- |
-| `PLANSKANN_URL` | Public address, such as `https://plan.example.no` |
-| `PLANSKANN_DATA` | Folder for the database and files. Back it up |
-| `PLANSKANN_PHOTO_DAYS` | Days scan photos are kept after delivery (30) |
-| `PORT`, `HOST` | Listening address |
+The tests use SQLite. Set `PLANSKANN_DB_HOST`, `PLANSKANN_DB_NAME`, `PLANSKANN_DB_USER` and `PLANSKANN_DB_PASSWORD` to run them on an empty MariaDB database.
 
-Put the server behind HTTPS. The iPhone app refuses plain HTTP.
+## Put it on a web host
+
+Plain hosting with Apache, PHP 8.0 or newer and MariaDB is enough. Nothing runs in the background.
+
+1. `npm run build`, then upload everything in `dist/site/`, including the `.htaccess` files, to the folder of the subdomain.
+2. Copy `server/config.sample.php` to `api/config.php` on the host and fill it in. Tables start with `ps_` and are created on the first visit.
+3. Open `/#/oppsett`, enter `SETUP_KEY` and create the first user. Then empty `SETUP_KEY`.
+4. More companies are added over SSH: `php api/cli.php add-client "Company" name@example.no`
+
+Back up the database and `DATA_DIR` together. The iPhone app refuses plain HTTP.
 
 ## iPhone app
 

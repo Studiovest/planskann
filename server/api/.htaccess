@@ -1,0 +1,9 @@
+Options -Indexes
+<IfModule mod_rewrite.c>
+  RewriteEngine On
+  # Some hosts drop the Authorization header before PHP sees it.
+  RewriteRule .* - [E=HTTP_AUTHORIZATION:%{HTTP:Authorization}]
+  RewriteRule ^(lib|store|cli|config)\.php$ - [F,L]
+  RewriteRule ^data(/.*)?$ - [F,L]
+  RewriteRule ^v1/.*$ index.php [L]
+</IfModule>

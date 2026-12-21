@@ -29,7 +29,10 @@ struct PortalClient {
     }
     private func send(_ method: String, _ url: URL, body: Data? = nil, type: String = "application/json", timeout: TimeInterval = 60) async throws -> Data {
         var r = URLRequest(url: url, timeoutInterval: timeout)
-        r.httpMethod = method; r.httpBody = body
+        // Some web hosts block PUT and DELETE, so they travel as POST with a header.
+        let hidden = method == "PUT" || method == "DELETE"
+        r.httpMethod = hidden ? "POST" : method; r.httpBody = body
+        if hidden { r.setValue(method, forHTTPHeaderField: "X-HTTP-Method-Override") }
         if body != nil { r.setValue(type, forHTTPHeaderField: "Content-Type") }
         if !key.isEmpty { r.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization") }
         let (d, resp) = try await session.data(for: r)

@@ -13,12 +13,25 @@ const title = p => (p.address || 'Uten adresse') + (p.unit ? `, ${p.unit}` : '')
 let me = null, list = [], filter = 'all', leave = null, seq = 0;
 
 async function live(p, { method = 'GET', json, body, type, raw } = {}) {
-  const r = await fetch('/api/v1/' + p, { method, headers: { 'x-planskann': '1', ...(json ? { 'content-type': 'application/json' } : type ? { 'content-type': type } : {}) }, body: json ? JSON.stringify(json) : body });
+  const over = ['PUT', 'DELETE'].includes(method); // some web hosts block these, so they travel as POST
+  const r = await fetch('/api/v1/' + p, { method: over ? 'POST' : method, headers: { 'x-planskann': '1', ...(over ? { 'x-http-method-override': method } : {}), ...(json ? { 'content-type': 'application/json' } : type ? { 'content-type': type } : {}) }, body: json ? JSON.stringify(json) : body });
   if (!r.ok) { const e = new Error((await r.json().catch(() => ({}))).error || 'Noe gikk galt'); e.status = r.status; if (r.status === 401 && me) { me = null; route(); } throw e; }
   return raw ? r.blob() : r.json();
 }
 const api = DEMO ? demoApi(E, noisyScan) : live;
-const thumb = (p, floor = 0) => (DEMO ? api.preview(p.id, floor) : `/api/v1/projects/${p.id}/preview.svg?floor=${floor}&rev=${p.rev}-${enc(p.style || '')}`);
+const plans = new Map(); // drawings already fetched, by project and version
+const planOf = p => { const k = `${p.id}:${p.rev}`; if (!plans.has(k)) { if (plans.size > 300) plans.clear(); plans.set(k, api('projects/' + p.id).then(x => x.plan).catch(e => { plans.delete(k); throw e; })); } return plans.get(k); };
+let styleCache = null; const styleFor = async p => { const l = await (styleCache ||= styles()); return [...l, ...E.PRESETS].find(s => s.id === p.style) || E.PRESETS[1] || E.PRESETS[0]; };
+const drawing = async (p, floor) => { const plan = p.plan || await planOf(p), s = await styleFor(p); return 'data:image/svg+xml,' + enc(E.renderPage(plan, Math.min(floor, plan.floors.length - 1), s)); };
+/** Fills in the previews on the page as they scroll into view. */
+function hydrate() { const io = new IntersectionObserver(es => es.forEach(e => { if (!e.isIntersecting) return; io.unobserve(e.target); const p = list.find(x => x.id === e.target.dataset.pv); if (p) drawing(p, 0).then(u => { e.target.src = u; }).catch(() => { e.target.replaceWith('Forhåndsvisning mangler'); }); }), { rootMargin: '300px' }); document.querySelectorAll('img[data-pv]').forEach(i => io.observe(i)); }
+/** New scans are turned into drawings here, in the browser. Returns true if anything changed. */
+const failed = new Set(); let drawBusy = false;
+async function drawScans(l) {
+  if (drawBusy) return false; drawBusy = true; let n = 0;
+  try { for (const p of l.filter(x => x.needs_draw && !failed.has(x.id + x.scan_at)).slice(0, 20)) { try { await drawOne(p.id); n++; } catch (e) { console.error(e); if (!e.status) failed.add(p.id + p.scan_at); } } } finally { drawBusy = false; } return n > 0;
+}
+async function drawOne(id) { const p = await api(`projects/${id}?scan=1`); if (!p.needs_draw) return p; const plan = E.importScan(p.scan); if (!plan.floors.some(f => f.rooms.length)) throw new Error('Skannen har ingen brukbare rom'); return { ...p, ...(await api(`projects/${id}/drawing`, { method: 'PUT', json: { plan, scan_at: p.scan_at } })) }; }
 const fileURL = (p, f, kind = 'files') => (DEMO ? f.url : `/api/v1/projects/${p.id}/${kind}/${f.id}`);
 let tt; const toast = m => { const t = $('#toast'); t.textContent = m; t.classList.add('on'); clearTimeout(tt); tt = setTimeout(() => t.classList.remove('on'), 4200); };
 const run = async (fn, btn) => { if (btn) btn.disabled = true; try { return await fn(); } catch (e) { toast(e.message); } finally { if (btn?.isConnected) btn.disabled = false; } };
@@ -44,13 +57,13 @@ function shell(on, html) {
   if ($('#out')) $('#out').onclick = () => run(async () => { await api('logout', { method: 'POST' }); me = null; location.hash = '#/'; route(); });
 }
 const head = (t, p, act = '') => `<div class="ph"><div><h1 class="serif">${t}</h1>${p ? `<p>${p}</p>` : ''}</div><div class="act">${act}</div></div>`;
-const card = p => `<a class="pc" href="#/prosjekt/${h(p.id)}"><div class="im">${p.has_plan ? `<img loading="lazy" src="${h(thumb(p))}" alt="Plantegning av ${h(title(p))}">` : 'Ikke skannet ennå'}</div><div class="tx"><strong>${h(title(p))}</strong><span class="dim sm">${h(place(p) || when(p.updated))}</span><span style="margin-top:8px">${chip(p)}</span></div></a>`;
+const card = p => `<a class="pc" href="#/prosjekt/${h(p.id)}"><div class="im">${p.has_plan ? `<img data-pv="${h(p.id)}" alt="Plantegning av ${h(title(p))}">` : 'Ikke skannet ennå'}</div><div class="tx"><strong>${h(title(p))}</strong><span class="dim sm">${h(place(p) || when(p.updated))}</span><span style="margin-top:8px">${chip(p)}</span></div></a>`;
 const newBtn = `<button class="btn acc" data-new>${ic('plus')}Nytt prosjekt</button>`, bindNew = () => document.querySelectorAll('[data-new]').forEach(b => { b.onclick = () => projectDialog(); });
 
 function overview() {
   const n = s => list.filter(p => p.status === s).length, todo = list.filter(p => ['scanned', 'draft'].includes(p.status)), wait = list.filter(p => p.status === 'new'), done = list.filter(p => p.status === 'delivered').slice(0, 4);
   const stat = (c, k, t) => `<a class="stat ${c}" href="#/prosjekter/${k}">${c ? topo : ''}<b>${n(k)}</b>${t}</a>`, sec = (t, l) => (l.length ? `<section><h2>${t}</h2><div class="cards">${l.map(card).join('')}</div></section>` : '');
-  shell('', head('Plantegninger', todo.length ? `${todo.length} ${todo.length === 1 ? 'bolig' : 'boliger'} ligger til redigering.` : 'Alt er redigert.', newBtn) + `<div class="stats">${stat('dk', 'scanned', 'Klar for redigering')}${stat('', 'draft', 'Under arbeid')}${stat('', 'delivered', 'Levert')}</div>` + (list.length ? sec('Til redigering', todo) + sec('Venter på skann', wait) + sec('Sist levert', done) : `<div class="card empty"><p class="serif">Ingen prosjekter ennå</p><p>Opprett en adresse her, eller koble til iPhonen og skann den første boligen.</p></div>`)); bindNew();
+  shell('', head('Plantegninger', todo.length ? `${todo.length} ${todo.length === 1 ? 'bolig' : 'boliger'} ligger til redigering.` : 'Alt er redigert.', newBtn) + `<div class="stats">${stat('dk', 'scanned', 'Klar for redigering')}${stat('', 'draft', 'Under arbeid')}${stat('', 'delivered', 'Levert')}</div>` + (list.length ? sec('Til redigering', todo) + sec('Venter på skann', wait) + sec('Sist levert', done) : `<div class="card empty"><p class="serif">Ingen prosjekter ennå</p><p>Opprett en adresse her, eller koble til iPhonen og skann den første boligen.</p></div>`)); bindNew(); hydrate();
 }
 function projects(f) {
   filter = f || 'all'; shell('prosjekter', head('Prosjekter', '', newBtn) + `<div class="bar"><input type="search" id="q" placeholder="Søk adresse, sted eller referanse" aria-label="Søk">${[['all', 'Alle'], ...Object.entries(STATUS)].map(([k, n]) => `<a class="f ${k === filter ? 'on' : ''}" style="display:inline-flex;align-items:center;text-decoration:none" href="#/prosjekter/${k}">${n}</a>`).join('')}</div><div id="tb"></div>`); bindNew();
@@ -58,14 +71,15 @@ function projects(f) {
   $('#q').oninput = show; $('#tb').onclick = e => { const r = e.target.closest('tr[data-id]'); if (r) location.hash = `#/prosjekt/${r.dataset.id}`; }; show();
 }
 async function project(id, k) {
-  const p = await api('projects/' + id); if (k !== seq) return; const fl = p.plan?.floors || []; let i = 0;
+  let p = await api('projects/' + id), bad = ''; if (p.needs_draw) try { p = await drawOne(id); const i = list.findIndex(x => x.id === id); if (i >= 0) Object.assign(list[i], { rev: p.rev, needs_draw: 0, has_plan: 1 }); } catch (e) { console.error(e); bad = 'Skannen kunne ikke gjøres om til en tegning. Skann på nytt, eller tegn for hånd.'; } if (k !== seq) return; const fl = p.plan?.floors || []; let i = 0;
   shell('prosjekter', head(h(title(p)), `${h(place(p))}${p.ref && !/^[0-9A-F-]{36}$/i.test(p.ref) ? ` · Referanse ${h(p.ref)}` : ''}`, `<button class="btn" id="edit">Endre adresse</button><a class="btn acc" href="#/rediger/${h(p.id)}">${p.plan ? 'Rediger plantegningen' : 'Tegn for hånd'}</a>`) +
-    (p.scan_new ? `<div class="warn"><span><strong>En ny skann er mottatt.</strong> Tegningen din er ikke endret.</span><button class="btn blk" id="rb">Lag tegningen på nytt fra skannen</button></div>` : '') +
-    `<div class="two"><div>${fl.length ? `<div class="fl">${fl.map((f, j) => `<button class="f ${j ? '' : 'on'}" data-fl="${j}">${h(f.name)}</button>`).join('')}</div><div class="sheet"><img id="pv" src="${h(thumb(p))}" alt="${h(fl[0].name)}"></div>` : `<div class="card empty"><p class="serif">Venter på skann</p><p>Åpne prosjektet i appen på iPhonen, eller last opp en skannfil.</p></div>`}</div>
+    (bad ? `<div class="warn"><span>${bad}</span></div>` : '') + (p.scan_new ? `<div class="warn"><span><strong>En ny skann er mottatt.</strong> Tegningen din er ikke endret.</span><button class="btn blk" id="rb">Lag tegningen på nytt fra skannen</button></div>` : '') +
+    `<div class="two"><div>${fl.length ? `<div class="fl">${fl.map((f, j) => `<button class="f ${j ? '' : 'on'}" data-fl="${j}">${h(f.name)}</button>`).join('')}</div><div class="sheet"><img id="pv" alt="${h(fl[0].name)}"></div>` : `<div class="card empty"><p class="serif">Venter på skann</p><p>Åpne prosjektet i appen på iPhonen, eller last opp en skannfil.</p></div>`}</div>
     <div class="stk"><div class="card stk"><div>${chip(p)}</div><div class="rows sm"><div><span class="dim">Første etasje</span>${h(p.first_floor)}</div><div><span class="dim">Stil</span>${h(p.style || 'Ikke valgt')}</div><div><span class="dim">Skannet</span>${p.scan_at ? when(p.scan_at) : 'Nei'}</div>${p.warnings ? `<div><span class="dim">Å sjekke</span>${p.warnings}</div>` : ''}</div><a class="btn" href="planskann://scan?host=${enc(location.host)}&project=${enc(p.id)}">Åpne i iPhone-appen</a><label class="btn">Last opp skannfil<input type="file" id="sf" accept=".json,application/json" hidden></label></div>
     ${p.files.length ? `<div class="card"><h2>Ferdige filer</h2><div class="rows">${p.files.map(f => `<div><a href="${h(fileURL(p, f))}" download="${h(f.name)}">${h(f.name)}</a></div>`).join('')}</div></div>` : ''}
     ${p.photos.length ? `<div class="card"><h2>Fra skannen</h2><div class="thumbs">${p.photos.filter((_, j) => j % Math.ceil(p.photos.length / 8) === 0).slice(0, 8).map(f => `<img loading="lazy" src="${h(fileURL(p, f, 'photos'))}" alt="Bilde fra skannen">`).join('')}</div></div>` : ''}<button class="btn bad" id="del">Slett prosjektet</button></div></div>`);
-  document.querySelectorAll('[data-fl]').forEach(b => { b.onclick = () => { i = +b.dataset.fl; document.querySelectorAll('[data-fl]').forEach(x => x.classList.toggle('on', x === b)); $('#pv').src = thumb(p, i); $('#pv').alt = fl[i].name; }; });
+  document.querySelectorAll('[data-fl]').forEach(b => { b.onclick = () => { i = +b.dataset.fl; document.querySelectorAll('[data-fl]').forEach(x => x.classList.toggle('on', x === b)); show(); }; });
+  const show = () => drawing(p, i).then(u => { if (k === seq) { $('#pv').src = u; $('#pv').alt = fl[i].name; } }); if (fl.length) show();
   $('#edit').onclick = () => projectDialog(p); if ($('#rb')) $('#rb').onclick = () => ask('Lage tegningen på nytt?', 'Endringene i tegningen erstattes av den nye skannen.', 'Lag på nytt', async () => { await api(`projects/${p.id}/rebuild`, { method: 'POST' }); route(); });
   $('#del').onclick = () => ask(`Slette ${title(p)}?`, 'Skann, tegning, bilder og filer slettes for godt.', 'Slett', async () => { await api('projects/' + p.id, { method: 'DELETE' }); location.hash = '#/prosjekter'; });
   $('#sf').onchange = e => run(async () => { let scan; try { scan = JSON.parse(await e.target.files[0].text()); } catch { throw new Error('Filen er ikke en skannfil'); } await api(`projects/${p.id}/scan`, { method: 'PUT', json: { scan } }); toast('Skannen er lest inn'); route(); });
@@ -74,11 +88,11 @@ async function project(id, k) {
 /* ---------- editor ---------- */
 let chain = Promise.resolve();
 async function editor(id, k) {
-  const p = await api('projects/' + id), own = await styles(); if (k !== seq) return; let known = new Map(own.map(s => [s.id, JSON.stringify(s)])), stopped = false;
+  let p = await api('projects/' + id); if (p.needs_draw) p = await drawOne(id); const own = await styles(); if (k !== seq) return; let known = new Map(own.map(s => [s.id, JSON.stringify(s)])), stopped = false;
   app.innerHTML = `<div class="ed"><div class="eb"><a href="#/prosjekt/${h(id)}">${ic('back')}<span>Prosjekt</span></a><strong>${h(title(p))}</strong><span class="sm" id="sv" role="status"></span></div><div id="st" style="min-height:0"></div></div>`;
   const state = t => { if ($('#sv')) $('#sv').textContent = t; };
   const savePlan = async m => { if (stopped) return; state('Lagrer …'); try { p.rev = (await api(`projects/${id}/plan`, { method: 'PUT', json: { plan: m.plan, rev: p.rev, style: m.styleId } })).rev; state('Lagret'); } catch (e) { if (e.status === 409) { stopped = true; state('Ikke lagret'); dialog('<h2>Tegningen er endret et annet sted</h2><p>Last inn den nyeste versjonen for å fortsette. De siste endringene her blir ikke lagret.</p><div class="act"><button class="btn blk" id="rl">Last inn nyeste</button></div>', (f, close) => { f.onsubmit = x => { x.preventDefault(); close(); leave = null; route(); }; }); return; } state('Ikke lagret'); throw e; } };
-  const saveStyles = async l => { for (const s of l) { const j = JSON.stringify(s); if (known.get(s.id) !== j && !(E.PRESETS.some(x => x.id === s.id && JSON.stringify(x) === j))) { await api('styles', { method: 'PUT', json: s }); known.set(s.id, j); } } for (const x of [...known.keys()]) if (!l.some(s => s.id === x)) { await api('styles/' + enc(x), { method: 'DELETE' }); known.delete(x); } };
+  const saveStyles = async l => { styleCache = null; for (const s of l) { const j = JSON.stringify(s); if (known.get(s.id) !== j && !(E.PRESETS.some(x => x.id === s.id && JSON.stringify(x) === j))) { await api('styles', { method: 'PUT', json: s }); known.set(s.id, j); } } for (const x of [...known.keys()]) if (!l.some(s => s.id === x)) { await api('styles/' + enc(x), { method: 'DELETE' }); known.delete(x); } };
   const deliver = async files => { await api(`projects/${id}/files`, { method: 'DELETE' }); for (const f of files) await api(`projects/${id}/files/${enc(f.name)}`, { method: 'PUT', type: f.mime, body: new Blob([f.data], { type: f.mime }) }); const r = await api(`projects/${id}/deliver`, { method: 'POST' }); toast(r.webhook.error ? `Levert, men: ${r.webhook.error}` : r.webhook.sent ? 'Levert og sendt til portalen' : 'Levert'); };
   const queue = fn => { chain = chain.then(fn).catch(e => toast(e.message)); return chain; };
   const st = mountStudio($('#st'), { html: studioHtml, css: studioCss, send: m => { if (m.type === 'save') queue(() => savePlan(m)); if (m.type === 'styles') queue(() => saveStyles(m.styles)); if (m.type === 'export' && m.deliver) queue(async () => { const f = st.flush(); if (f.dirty) await savePlan(f); if (!stopped) await deliver(m.files); }); } });
@@ -94,7 +108,7 @@ async function stylesPage(k) {
 async function styleEditor(sid, k) {
   const own = await styles(); if (k !== seq) return; const known = new Map(own.map(s => [s.id, JSON.stringify(s)])); if (sid === 'ny') { const s = E.makeStyle({ id: E.uid(), name: 'Ny stil' }); own.unshift(s); sid = s.id; known.set(s.id, ''); }
   app.innerHTML = `<div class="ed"><div class="eb"><a href="#/stiler">${ic('back')}<span>Stiler</span></a><strong>Stiler</strong><span class="sm">Vises på en eksempelbolig. Lagres automatisk.</span></div><div id="st" style="min-height:0"></div></div>`;
-  const save = async l => { for (const s of l) { const j = JSON.stringify(s); if (known.get(s.id) !== j && !E.PRESETS.some(x => x.id === s.id && JSON.stringify(x) === j)) { await api('styles', { method: 'PUT', json: s }); known.set(s.id, j); } } for (const x of [...known.keys()]) if (!l.some(s => s.id === x)) { await api('styles/' + enc(x), { method: 'DELETE' }); known.delete(x); } };
+  const save = async l => { styleCache = null; for (const s of l) { const j = JSON.stringify(s); if (known.get(s.id) !== j && !E.PRESETS.some(x => x.id === s.id && JSON.stringify(x) === j)) { await api('styles', { method: 'PUT', json: s }); known.set(s.id, j); } } for (const x of [...known.keys()]) if (!l.some(s => s.id === x)) { await api('styles/' + enc(x), { method: 'DELETE' }); known.delete(x); } };
   const st = mountStudio($('#st'), { html: studioHtml, css: studioCss, send: m => { if (m.type === 'styles') chain = chain.then(() => save(m.styles)).catch(e => toast(e.message)); } }); st.load({ project: { address: 'Eksempelbolig' }, styles: own, styleId: sid, host: { sample: true, tab: 'style' } });
   leave = async () => { const f = st.flush(); chain = chain.then(() => save(f.styles)).catch(e => toast(e.message)); st.destroy(); await chain; };
 }
@@ -117,19 +131,23 @@ async function settings(k) {
 function login() { app.innerHTML = `<div class="login">${topo}<form class="dlg"><h2>Logg inn</h2><label class="l">E-post<input type="email" name="email" autocomplete="username" required></label><label class="l">Passord<input type="password" name="password" autocomplete="current-password" required></label><button class="btn acc">Logg inn</button></form></div>`; $('.login form').onsubmit = e => { e.preventDefault(); run(async () => { await api('login', { method: 'POST', json: Object.fromEntries(new FormData(e.target)) }); route(); }, e.submitter); }; }
 async function invitation(t) {
   let i; try { i = await api('invite/' + enc(t)); } catch (e) { app.innerHTML = `<div class="login">${topo}<div class="dlg"><h2>${h(e.message)}</h2><p>Be om en ny invitasjon.</p><a class="btn" href="#/">Til innlogging</a></div></div>`; return; }
-  app.innerHTML = `<div class="login">${topo}<form class="dlg"><h2>Velkommen til ${h(i.organisation)}</h2><label class="l">Navn<input type="text" name="name" autocomplete="name" required></label><label class="l">E-post<input type="email" name="email" autocomplete="username" required value="${h(i.email)}" ${i.email ? 'readonly' : ''}></label><label class="l">Velg passord (minst 10 tegn)<input type="password" name="password" autocomplete="new-password" minlength="10" required></label><button class="btn acc">Opprett bruker</button></form></div>`;
+  app.innerHTML = `<div class="login">${topo}<form class="dlg"><h2>Velkommen til ${h(i.organisation)}</h2><label class="l">Navn<input type="text" name="name" autocomplete="name" required></label><label class="l">E-post<input type="email" name="email" autocomplete="username" required value="${h(i.email)}" ${i.email ? 'readonly' : ''}></label><label class="l">Velg passord (minst 10 tegn)<input type="password" name="password" autocomplete="new-password" minlength="10" maxlength="72" required></label><button class="btn acc">Opprett bruker</button></form></div>`;
   $('.login form').onsubmit = e => { e.preventDefault(); run(async () => { await api('invite/' + enc(t), { method: 'POST', json: Object.fromEntries(new FormData(e.target)) }); location.hash = '#/'; }, e.submitter); };
+}
+function setup() {
+  app.innerHTML = `<div class="login">${topo}<form class="dlg"><h2>Sett opp Planskann</h2><label class="l">Oppsettsnøkkel<input type="password" name="key" autocomplete="off" required></label><label class="l">Firmanavn<input type="text" name="name" required></label><button class="btn acc">Fortsett</button></form></div>`;
+  $('.login form').onsubmit = e => { e.preventDefault(); run(async () => { const r = await api('setup', { method: 'POST', json: Object.fromEntries(new FormData(e.target)) }); location.hash = r.path.slice(1); }, e.submitter); };
 }
 async function route() {
   const k = ++seq, [, a = '', b] = location.hash.split('/').map(decodeURIComponent); const l = leave; leave = null; layer.innerHTML = ''; if (l) await l(); if (k !== seq) return;
-  if (a === 'invitasjon' && b) return invitation(b);
+  if (a === 'invitasjon' && b) return invitation(b); if (a === 'oppsett') return setup();
   try {
     if (!me) { try { me = await api('me'); } catch (e) { if (e.status === 401) return login(); throw e; } }
     if (a === 'rediger') await editor(b, k); else if (a === 'stil') await styleEditor(b, k);
-    else { list = await api('projects'); if (k !== seq) return; if (a === 'prosjekter') projects(b); else if (a === 'prosjekt') await project(b, k); else if (a === 'stiler') await stylesPage(k); else if (a === 'iphone') phone(); else if (a === 'innstillinger') await settings(k); else overview(); }
+    else { list = await api('projects'); if (!a || a === 'prosjekter') { if (await drawScans(list)) list = await api('projects'); } if (k !== seq) return; if (a === 'prosjekter') projects(b); else if (a === 'prosjekt') await project(b, k); else if (a === 'stiler') await stylesPage(k); else if (a === 'iphone') phone(); else if (a === 'innstillinger') await settings(k); else overview(); }
     if (k === seq && !['rediger', 'stil'].includes(a)) scrollTo(0, 0);
   } catch (e) { if (me && k === seq) { shell('', `<div class="card empty"><p class="serif">${h(e.message)}</p><p><a href="#/">Til oversikten</a></p></div>`); } else if (k === seq) app.innerHTML = `<div class="login">${topo}<div class="dlg"><h2>Får ikke kontakt med serveren</h2><button class="btn acc" onclick="location.reload()">Prøv igjen</button></div></div>`; }
 }
 addEventListener('hashchange', route); route();
 // New scans show up by themselves while someone looks at a list.
-setInterval(async () => { const a = location.hash.split('/')[1] || ''; if (DEMO || !me || document.hidden || layer.innerHTML || !['', 'prosjekter'].includes(a) || $('#q')?.value) return; try { const n = await api('projects'); if (JSON.stringify(n) !== JSON.stringify(list)) { const y = scrollY; list = n; a ? projects(location.hash.split('/')[2]) : overview(); scrollTo(0, y); } } catch { /* tries again */ } }, 20000);
+setInterval(async () => { const a = location.hash.split('/')[1] || ''; if (DEMO || !me || document.hidden || layer.innerHTML || !['', 'prosjekter'].includes(a) || $('#q')?.value) return; try { let n = await api('projects'); if (await drawScans(n)) n = await api('projects'); if (JSON.stringify(n) !== JSON.stringify(list)) { const y = scrollY; list = n; a ? projects(location.hash.split('/')[2]) : overview(); scrollTo(0, y); } } catch { /* tries again */ } }, 20000);

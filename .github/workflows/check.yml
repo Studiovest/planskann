@@ -5,7 +5,24 @@ permissions: { contents: read }
 jobs:
   web:
     runs-on: ubuntu-latest
-    steps: [{ uses: actions/checkout@v4 }, { uses: actions/setup-node@v4, with: { node-version: 22 } }, { run: npm ci }, { run: npm run build }, { run: npm test }]
+    strategy: { matrix: { php: ['8.0', '8.3'] } }
+    services:
+      db:
+        image: mariadb:10.6
+        env: { MARIADB_ROOT_PASSWORD: test, MARIADB_DATABASE: ps_t }
+        ports: ['3306:3306']
+        options: --health-cmd="mysqladmin ping -ptest" --health-interval=5s --health-retries=20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - uses: shivammathur/setup-php@v2
+        with: { php-version: '${{ matrix.php }}', extensions: 'pdo_mysql, pdo_sqlite, curl, mbstring' }
+      - run: npm ci && npm run build
+      - run: npm test
+      - name: Same tests on MariaDB
+        run: node --test server/test/*.test.js
+        env: { PLANSKANN_DB_HOST: 127.0.0.1, PLANSKANN_DB_NAME: ps_t, PLANSKANN_DB_USER: root, PLANSKANN_DB_PASSWORD: test }
   ios:
     runs-on: macos-15
     steps:

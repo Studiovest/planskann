@@ -6,7 +6,7 @@
   "scripts": {
     "build": "node build.mjs",
     "test": "node --test engine/test/*.test.js server/test/*.test.js",
-    "server": "node server/server.js"
+    "server": "php -S 127.0.0.1:8080 -t server server/dev.php"
   },
   "dependencies": {
     "clipper-lib": "^6.4.2",

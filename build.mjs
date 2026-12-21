@@ -1,4 +1,4 @@
-// Bundles the web app into one offline HTML file, and the engine for the server.
+// Bundles the web app into one HTML file and gathers everything the web host needs in dist/site.
 import esbuild from 'esbuild'; import fs from 'node:fs'; import { FONTS } from './engine/src/styles.js';
 const file = (n, w) => { const s = n.toLowerCase().replaceAll(' ', '-'), d = `node_modules/@fontsource/${s}/files/`, f = [`${s}-latin-${w}-normal.woff2`, `${s}-arabic-${w}-normal.woff2`].find(x => fs.existsSync(d + x)); return fs.readFileSync(d + f).toString('base64'); };
 const face = (n, w, b) => `@font-face{font-family:'${n}';font-weight:${w};src:url(data:font/woff2;base64,${b}) format('woff2')}`;
@@ -8,7 +8,7 @@ const js = (await esbuild.build({ entryPoints: ['web/main.js'], bundle: true, fo
 const offices = fs.existsSync('styles/offices.json') ? JSON.parse(fs.readFileSync('styles/offices.json', 'utf8')) : [], safe = v => JSON.stringify(v).replaceAll('<', '\\u003c');
 const page = (demo, client = offices) => fs.readFileSync('web/index.html', 'utf8').replace('/*FONTS*/', () => css).replace('/*CSS*/', () => fs.readFileSync('web/style.css', 'utf8')).replace('/*TOPO*/', () => fs.readFileSync('web/topo.txt', 'utf8')).replace('/*JS*/', () => `globalThis.__PLANSKANN_OFFICES__=${safe(client)};globalThis.__PLANSKANN_FONTS__=${JSON.stringify(data)};globalThis.__PLANSKANN_DEMO__=${demo};\n${js}`)
   .replace('<title>Planskann</title>', demo ? '<title>Planskann demo</title><meta name="claude:search" content="Demo of a desktop web app for floor plans. Manage homes, edit rooms, walls, doors and fixtures, design client styles, and deliver one JPG per floor. Uses sample homes.">' : '<title>Planskann</title>');
-fs.mkdirSync('dist', { recursive: true }); fs.mkdirSync('server/public', { recursive: true });
-fs.writeFileSync('server/public/index.html', page(false)); fs.writeFileSync('dist/demo.html', page(true));
-await esbuild.build({ entryPoints: ['engine/src/index.js'], bundle: true, format: 'esm', outfile: 'server/engine.mjs', logLevel: 'error', banner: { js: `globalThis.__PLANSKANN_OFFICES__=${safe(offices)};` } });
+fs.rmSync('dist', { recursive: true, force: true }); fs.mkdirSync('dist/site/api', { recursive: true });
+fs.writeFileSync('server/index.html', page(false)); fs.writeFileSync('dist/site/index.html', page(false)); fs.writeFileSync('dist/demo.html', page(true));
+for (const f of ['.htaccess', 'api/.htaccess', 'api/data.htaccess', 'api/index.php', 'api/lib.php', 'api/store.php', 'api/cli.php']) fs.copyFileSync('server/' + f, 'dist/site/' + f);
 console.log('web', (page(false).length / 1024).toFixed(0), 'KB');

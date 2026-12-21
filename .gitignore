@@ -1,8 +1,8 @@
 node_modules/
 dist/
-server/data/
-server/public/
-server/engine.mjs
+server/index.html
+server/api/config.php
+server/api/data/
 styles/
 ios/*.xcodeproj/
 ios/.build/
