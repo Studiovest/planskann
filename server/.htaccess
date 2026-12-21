@@ -4,7 +4,7 @@ DirectoryIndex index.html
   RewriteEngine On
   RewriteCond %{HTTPS} !=on
   RewriteCond %{HTTP:X-Forwarded-Proto} !=https
-  RewriteCond %{HTTP_HOST} !^(localhost|127\.0\.0\.1)
+  RewriteCond %{HTTP_HOST} !^(localhost|127\.0\.0\.1)(:|$)
   RewriteRule ^(.*)$ https://%{HTTP_HOST}/$1 [R=301,L]
 </IfModule>
 <IfModule mod_headers.c>

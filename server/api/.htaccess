@@ -1,9 +1,14 @@
 Options -Indexes
 <IfModule mod_rewrite.c>
   RewriteEngine On
+  # Keys and passwords must never travel unencrypted.
+  RewriteCond %{HTTPS} !=on
+  RewriteCond %{HTTP:X-Forwarded-Proto} !=https
+  RewriteCond %{HTTP_HOST} !^(localhost|127\.0\.0\.1)(:|$)
+  RewriteRule .* - [F,L]
   # Some hosts drop the Authorization header before PHP sees it.
   RewriteRule .* - [E=HTTP_AUTHORIZATION:%{HTTP:Authorization}]
   RewriteRule ^(lib|store|cli|config)\.php$ - [F,L]
-  RewriteRule ^data(/.*)?$ - [F,L]
+  RewriteRule ^(styles\.json|data\.htaccess|data(/.*)?)$ - [F,L]
   RewriteRule ^v1/.*$ index.php [L]
 </IfModule>

@@ -57,7 +57,10 @@ function route(): void {
   if ($a === 'setup' && $m === 'POST') {
     $db->limit("setup$ip", 10); $i = input(4000); $key = (string)cfg('SETUP_KEY', '');
     if (strlen($key) < 20 || $db->hasOrgs() || !hash_equals($key, (string)($i->key ?? ''))) throw new ApiError(403, 'Oppsettet er allerede gjort, eller nøkkelen er feil');
-    $name = cut($i->name ?? '', 100); if ($name === '') throw new ApiError(400, 'Skriv navnet på firmaet'); out(['path' => '/#/invitasjon/' . $db->invite($db->addOrg($name), null)], 201);
+    $name = cut($i->name ?? '', 100); if ($name === '') throw new ApiError(400, 'Skriv navnet på firmaet'); $new = $db->addOrg($name);
+    // Client styles that came with the installation belong to the first company.
+    $f = getenv('PLANSKANN_STYLES') ?: __DIR__ . '/styles.json'; if (is_file($f)) foreach (json_decode((string)file_get_contents($f)) ?: [] as $s) $db->putStyle($new, cut($s->id, 80), json($s));
+    out(['path' => '/#/invitasjon/' . $db->invite($new, null)], 201);
   }
   if ($a === 'pair' && $m === 'POST') { $db->limit("pair$ip", 30); $i = input(2000); $o = $db->useCode(strtoupper(cut($i->code ?? '', 40))); if (!$o) throw new ApiError(403, 'Koden er ugyldig eller utløpt'); out(['key' => $db->addKey($o, cut($i->device ?? '', 80) ?: 'iPhone', 'phone'), 'organisation' => $db->org($o)['name']]); }
   if ($a === 'login' && $m === 'POST') {

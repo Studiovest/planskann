@@ -48,6 +48,6 @@ Back up the database and `DATA_DIR` together. The iPhone app refuses plain HTTP.
 - RoomPlan does not report showers, door swing or sloped ceilings. Add or adjust these in the editor. Photos from the scan show where they are.
 - Curved walls are drawn with straight pieces.
 - Scan all floors in one go. Floors scanned separately are stacked by outline and should be checked.
-- Client styles go in `styles/offices.json`, which is left out of the repository.
+- Client styles go in `styles/offices.json`, which is left out of the repository. They are loaded into the first company at setup and are only visible after sign-in.
 
 Fonts are licensed under the SIL Open Font License 1.1.
