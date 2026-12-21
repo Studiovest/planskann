@@ -1,30 +1,37 @@
 import Foundation
 
-/// One home. Works without any portal; `portalId` is set only when it belongs to one.
+/// One home. Scanned here, drawn and edited in the web app.
 struct Project: Codable, Identifiable, Hashable {
-    enum Status: String, Codable { case new, draft, delivered }
+    enum Status: String, Codable { case new, scanned, draft, delivered }
     var id = UUID()
     var address = ""
     var postcode = ""
     var city = ""
     var unit = ""
     var firstFloor = "1.etasje"
-    var styleId: String?
+    /// Where the work stands in the web app.
     var status: Status = .new
     var created = Date()
     var updated = Date()
     var portalId: UUID?
     var remoteId: String?
-    var rev = 0
-    /// Local changes the portal has not received yet.
-    var needsSync = false
-    /// Exported files are waiting to be sent.
-    var needsDelivery = false
-    var hasPlan = false
+    /// The scan on the phone is newer than the one that was sent.
+    var needsUpload = false
+    var sentAt: Date?
     var rooms: [ScannedRoom] = []
 
     var title: String { address.isEmpty ? "Uten adresse" : unit.isEmpty ? address : "\(address), \(unit)" }
     var place: String { [postcode, city].filter { !$0.isEmpty }.joined(separator: " ") }
+    var stage: Stage {
+        if needsUpload { return .notSent }
+        switch status {
+        case .delivered: return .delivered
+        case .draft: return .editing
+        case .scanned: return .sent
+        case .new: return rooms.isEmpty ? .waiting : .notSent
+        }
+    }
+    enum Stage: String { case waiting = "Venter på skann", notSent = "Ikke sendt", sent = "Sendt inn", editing = "Under arbeid", delivered = "Levert" }
 }
 
 struct ScannedRoom: Codable, Identifiable, Hashable {

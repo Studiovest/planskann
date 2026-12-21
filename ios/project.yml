@@ -17,9 +17,11 @@ targets:
         CFBundleDevelopmentRegion: nb
         UILaunchScreen: {}
         UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
+        UIRequiresFullScreen: true
+        UIAppFonts: [Gloock-Regular.ttf, HankenGrotesk-Regular.ttf, HankenGrotesk-SemiBold.ttf, HankenGrotesk-ExtraBold.ttf]
         UIRequiredDeviceCapabilities: [arm64, arkit]
         ITSAppUsesNonExemptEncryption: false
-        NSCameraUsageDescription: Kameraet brukes til å skanne rommene og lage plantegningen.
+        NSCameraUsageDescription: Kameraet brukes til å skanne rommene og lese koblingskoden.
         NSLocationWhenInUseUsageDescription: Posisjonen brukes bare til å finne adressen til boligen.
         CFBundleURLTypes: [{ CFBundleURLName: no.studiovest.planskann, CFBundleURLSchemes: [planskann] }]
   PlanskannUITests:

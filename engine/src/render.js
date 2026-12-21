@@ -115,7 +115,7 @@ export function commonScale(plan, style) {
   for (const f of plan.floors) { const e = extent(f); s = Math.min(s, (W * 0.8) / e.w, (H - foot - headHeight(style) - H * 0.05) / e.h); }
   return Math.min(s, W * 0.11) * k;
 }
-const footHeight = st => (st.title ? st.titleSize * 1.9 : 0) + st.disclaimer.filter(Boolean).length * st.titleSize * 0.62 + 90;
+const footHeight = st => st.footTop ? (PAGES[st.page] || PAGES.landscape)[2] - st.footTop + 40 : (st.title ? st.titleSize * 1.9 : 0) + st.disclaimer.filter(Boolean).length * st.titleSize * 0.62 + 90;
 const headHeight = st => (st.logos.topRight ? st.logoWidth.topRight * 0.42 : 70);
 
 export function renderPage(plan, index, style, { measure = estimate, fontCss = '' } = {}) {
@@ -125,10 +125,12 @@ export function renderPage(plan, index, style, { measure = estimate, fontCss = '
   const tx = (W - e.w * px) / 2 - e.x0 * px, ty = head + (H - foot - head - e.h * px) / 2 - e.y0 * px;
   const c = style.colors, lines = style.disclaimer.filter(Boolean), ds = style.titleSize * 0.44; let y = H - foot + 60, s = '';
   const tcol = col(c.text, '#111'), font = `font-family="'${esc(style.font)}',sans-serif" fill="${tcol}" text-anchor="middle"`;
-  if (style.title) { y += style.titleSize * 0.6; s += `<text x="${W / 2}" y="${n(y)}" ${font} font-size="${style.titleSize}" font-weight="700">${esc(floor.name)}</text>`; y += style.titleSize * 0.35; }
-  for (const l of lines) { y += style.titleSize * 0.62; s += `<text x="${W / 2}" y="${n(y)}" ${font} font-size="${n(ds)}">${esc(l)}</text>`; }
+  if (style.footTop) { y = style.footTop + style.titleSize * 0.8; if (style.title) s += `<text x="${W / 2}" y="${n(y)}" ${font} font-size="${style.titleSize}" font-weight="700">${esc(floor.name)}</text>`; y = style.textTop + style.textSize * 0.8; for (const l of lines) { s += `<text x="${W / 2}" y="${n(y)}" ${font} font-size="${style.textSize}">${esc(l)}</text>`; y += style.textPitch; } }
+  else { if (style.title) { y += style.titleSize * 0.6; s += `<text x="${W / 2}" y="${n(y)}" ${font} font-size="${style.titleSize}" font-weight="700">${esc(floor.name)}</text>`; y += style.titleSize * 0.35; }
+  for (const l of lines) { y += style.titleSize * 0.62; s += `<text x="${W / 2}" y="${n(y)}" ${font} font-size="${n(ds)}">${esc(l)}</text>`; } }
   const logo = (src, x, yy, w, h, align) => (/^data:image\/(png|jpeg|svg\+xml|webp);base64,[A-Za-z0-9+/=]+$/.test(src || '') ? `<image href="${src}" x="${n(x)}" y="${n(yy)}" width="${w}" height="${n(h)}" preserveAspectRatio="${align}"/>` : '');
   const a = style.logoWidth.topRight, b = style.logoWidth.bottomLeft;
-  s += logo(style.logos.topRight, W - a - 70, 60, a, a * 0.4, 'xMaxYMin meet') + logo(style.logos.bottomLeft, 70, H - b * 0.5 - 60, b, b * 0.5, 'xMinYMax meet');
+  const [mx, my] = style.logoMargin || [70, 60];
+  s += logo(style.logos.topRight, W - a - mx, my, a, a * 0.4, 'xMaxYMin meet') + logo(style.logos.bottomLeft, mx, H - b * 0.5 - my, b, b * 0.5, 'xMinYMax meet');
   return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${W} ${H}" width="${W}" height="${H}"><style>${fontCss}${d.css}</style><rect width="${W}" height="${H}" fill="${col(c.background, '#fff')}"/><g transform="translate(${n(tx)} ${n(ty)})">${d.body}</g>${s}</svg>`;
 }

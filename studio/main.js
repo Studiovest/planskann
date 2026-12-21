@@ -1,31 +1,38 @@
 import * as E from '../engine/src/index.js'; import { noisyScan } from '../engine/test/house.js';
-const $ = s => document.querySelector(s), cv = $('#cv'), panel = $('#panel');
+
+export function makePdf(pages) {
+  const te = new TextEncoder(), parts = [], off = []; let len = 0; const add = d => { const b = typeof d === 'string' ? te.encode(d) : d; parts.push(b); len += b.length; }, obj = (i, ...b) => { off[i] = len; add(`${i} 0 obj\n`); b.forEach(add); add('\nendobj\n'); };
+  add('%PDF-1.4\n'); obj(1, '<</Type/Catalog/Pages 2 0 R>>'); obj(2, `<</Type/Pages/Count ${pages.length}/Kids[${pages.map((_, i) => `${3 + i * 3} 0 R`).join(' ')}]>>`);
+  pages.forEach((p, i) => { const k = 842 / Math.max(p.w, p.h), w = (p.w * k).toFixed(1), h = (p.h * k).toFixed(1), n = 3 + i * 3, s = `q ${w} 0 0 ${h} 0 0 cm /I Do Q`; obj(n, `<</Type/Page/Parent 2 0 R/MediaBox[0 0 ${w} ${h}]/Contents ${n + 1} 0 R/Resources<</XObject<</I ${n + 2} 0 R>>>>>>`); obj(n + 1, `<</Length ${s.length}>>stream\n${s}\nendstream`); obj(n + 2, `<</Type/XObject/Subtype/Image/Width ${p.w}/Height ${p.h}/ColorSpace/DeviceRGB/BitsPerComponent 8/Filter/DCTDecode/Length ${p.data.length}>>stream\n`, p.data, '\nendstream'); });
+  const x = len, N = 3 + pages.length * 3; add(`xref\n0 ${N}\n0000000000 65535 f \n` + Array.from({ length: N - 1 }, (_, i) => `${String(off[i + 1]).padStart(10, '0')} 00000 n \n`).join('') + `trailer<</Size ${N}/Root 1 0 R>>\nstartxref\n${x}\n%%EOF`);
+  const out = new Uint8Array(len); let o = 0; parts.forEach(p => { out.set(p, o); o += p.length; }); return out;
+}
+
+/** Puts the editor inside an element. It has its own styles and never affects the page around it. */
+export function mountStudio(host, { html, css, send }) {
+const root = host.shadowRoot || host.attachShadow({ mode: 'open' }); root.innerHTML = `<style>${css}</style>${html}`;
+const $ = s => root.querySelector(s), cv = $('#cv'), panel = $('#panel'), off = new AbortController();
 const FONT_DATA = globalThis.__PLANSKANN_FONTS__ || {};
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
 const S = { plan: E.newPlan(), floor: 0, sel: null, view: { x: 0, y: 0, k: 60 }, tab: 'edit', place: null, styles: [], styleId: 'standard', undo: [], redo: [], project: {}, host: {}, cat: 'kjokken' };
 const floor = () => S.plan.floors[S.floor], style = () => S.styles.find(s => s.id === S.styleId) || S.styles[0];
 
-/* ---------- host bridge: iPhone app, portal iframe, or standalone ---------- */
-const wk = globalThis.webkit?.messageHandlers?.studio, q = new URLSearchParams(location.search), parentOrigin = q.get('parent') || location.origin;
-const framed = !wk && q.has('embed') && window.parent !== window;
-const send = m => { if (wk) wk.postMessage(JSON.stringify(m)); else if (framed) window.parent.postMessage({ planskann: 1, ...m }, parentOrigin); else local(m); };
-function local(m) { try { if (m.type === 'save') localStorage.planskann = JSON.stringify({ plan: m.plan, styleId: m.styleId }); if (m.type === 'styles') localStorage.planskannStyles = JSON.stringify(m.styles); } catch { /* storage may be blocked; the page still works */ } }
-window.PlanStudio = {
+/* ---------- host ---------- */
+const studio = {
   view: () => ({ ...S.view, floor: S.floor, sel: S.sel }),
-  load({ project = {}, plan, scan, styles, styleId, host = {} }) {
-    S.project = project; S.host = host;
+  load({ project = {}, plan, scan, styles, styleId, photos = [], host = {} }) {
+    S.project = project; S.host = host; S.photos = photos;
     if (styles) S.styles = mergeStyles(styles);
-    S.plan = plan || (host.sample ? E.importScan(noisyScan()) : scan ? E.importScan(scan) : E.newPlan([project.firstFloor || '1.etasje']));
+    S.plan = plan ? structuredClone(plan) : (host.sample ? E.importScan(noisyScan()) : scan ? E.importScan(scan) : E.newPlan([project.firstFloor || '1.etasje']));
     S.plan.floors.forEach(f => { f.walls ||= []; f.labels ||= []; });
     S.styleId = S.styles.some(s => s.id === styleId) ? styleId : S.styles[0].id;
-    Object.assign(S, { floor: 0, sel: null, undo: [], redo: [], tab: host.tab || 'edit', place: null }); fit(); ready().then(draw); draw(); if (!plan) save();
+    Object.assign(S, { floor: 0, sel: null, undo: [], redo: [], tab: host.tab || 'edit', place: null }); fit(); ready().then(draw); draw(); requestAnimationFrame(() => { fit(); draw(); });
   },
-  /** Called by the app before it closes the editor, so the last change is never lost. */
-  flush: () => JSON.stringify({ plan: S.plan, styleId: S.styleId, styles: S.styles }),
+  flush() { clearTimeout(saveT); return { plan: S.plan, styleId: S.styleId, styles: S.styles, dirty: S.dirty }; },
+  destroy() { off.abort(); clearTimeout(saveT); clearTimeout(saveStyles.t); shots?.forEach(f => URL.revokeObjectURL(f.url)); root.innerHTML = ''; },
 };
 const mergeStyles = list => { const own = list.map(E.makeStyle); return [...own, ...E.PRESETS.filter(p => !own.some(s => s.id === p.id)).map(p => structuredClone(p))]; };
-if (framed) addEventListener('message', e => { if (e.origin === parentOrigin && e.source === window.parent && e.data?.planskann && e.data.type === 'load') window.PlanStudio.load(e.data); });
-let saveT; const save = () => { if (S.host.sample) return; clearTimeout(saveT); saveT = setTimeout(() => { const { warnings, ...plan } = S.plan; send({ type: 'save', plan: { ...plan, warnings }, styleId: S.styleId }); }, 400); };
+let saveT; const save = () => { if (S.host.sample) return; S.dirty = true; clearTimeout(saveT); saveT = setTimeout(() => { S.dirty = false; send({ type: 'save', plan: structuredClone(S.plan), styleId: S.styleId }); }, 500); };
 const saveStyles = () => { clearTimeout(saveStyles.t); saveStyles.t = setTimeout(() => send({ type: 'styles', styles: S.styles }), 400); };
 
 /* ---------- history ---------- */
@@ -34,7 +41,7 @@ function commit(before) { const now = snap(); if (before === now) return; S.undo
 function edit(fn) { const b = snap(); fn(); commit(b); draw(); }
 function step(from, to) { if (!from.length) return; to.push(snap()); S.plan = JSON.parse(from.pop()); S.floor = Math.min(S.floor, S.plan.floors.length - 1); if (!target()) S.sel = null; save(); draw(); }
 $('#undo').onclick = () => step(S.undo, S.redo); $('#redo').onclick = () => step(S.redo, S.undo);
-addEventListener('keydown', e => { if (/INPUT|TEXTAREA|SELECT/.test(e.target.tagName)) return; if ((e.metaKey || e.ctrlKey) && e.key === 'z') { e.preventDefault(); e.shiftKey ? step(S.redo, S.undo) : step(S.undo, S.redo); } if (['Delete', 'Backspace'].includes(e.key) && S.sel) remove(); if (e.key === 'Escape') { S.place = null; S.sel = null; draw(); } });
+addEventListener('keydown', e => { if (/INPUT|TEXTAREA|SELECT/.test((e.composedPath()[0] || e.target).tagName || '')) return; if ((e.metaKey || e.ctrlKey) && e.key === 'z') { e.preventDefault(); e.shiftKey ? step(S.redo, S.undo) : step(S.undo, S.redo); } if (['Delete', 'Backspace'].includes(e.key) && S.sel) remove(); if (e.key === 'Escape') { S.place = null; S.sel = null; draw(); } }, { signal: off.signal });
 
 /* ---------- drawing ---------- */
 const mc = document.createElement('canvas').getContext('2d');
@@ -60,14 +67,14 @@ function reveal() {
 }
 function canvas(st = style(), f = floor()) {
   const px = 100, d = E.drawFloor(f, { ...st, showLoose: true }, { px, labelM: st.labelSize / E.commonScale(S.plan, st), measure }), v = S.view, s = S.sel, t = target(); let o = '';
-  const circ = ([x, y], id, r = 11, c = '') => `<circle data-h="${id}" cx="${x}" cy="${y}" r="${r}" fill="#fff" stroke="#0b6e5f" stroke-width="3" ${c}/>`;
+  const circ = ([x, y], id, r = 11, c = '') => `<circle data-h="${id}" cx="${x}" cy="${y}" r="${r}" fill="#fff" stroke="#8B5A3A" stroke-width="3" ${c}/>`;
   if (t && s.kind !== 'room' && s.kind !== 'edge') {
     const w = (t.w || 0.8) / 2, h = (s.kind === 'open' ? t.t + 0.06 : t.d || 0.3) / 2, c = [[-w, -h], [w, -h], [w, h], [-w, h]].map(([a, b]) => { const p = E.rot([a, b], t.angle || 0); return toS([t.x + p[0], t.y + p[1]]); });
-    o = `<polygon points="${c}" fill="#0b6e5f22" stroke="#0b6e5f" stroke-width="2"/>`; if (s.kind === 'fix') o += circ(c[2], 'size');
+    o = `<polygon points="${c}" fill="#8B5A3A22" stroke="#8B5A3A" stroke-width="2"/>`; if (s.kind === 'fix') o += circ(c[2], 'size');
   } else if (t) {
-    const p = t.polygon, sp = p.map(toS); o = `<polygon points="${sp}" fill="#0b6e5f14" stroke="#0b6e5f" stroke-width="2"/>`;
-    E.edges(p).forEach(e => { const a = toS(e.a), b = toS(e.b), m = [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2], on = s.kind === 'edge' && s.i === e.i; if (on) o += `<line x1="${a[0]}" y1="${a[1]}" x2="${b[0]}" y2="${b[1]}" stroke="#0b6e5f" stroke-width="6"/>`; if (e.len * v.k > 26 || on) o += circ(m, `e${e.i}`, 10, on ? 'style="fill:#0b6e5f"' : ''); });
-    const b = E.bbox(p), c = toS([(b.x0 + b.x1) / 2, (b.y0 + b.y1) / 2]); o += `<g data-h="move"><circle cx="${c[0]}" cy="${c[1]}" r="17" fill="#0b6e5f"/><path d="M${c[0] - 8} ${c[1]}h16M${c[0]} ${c[1] - 8}v16" stroke="#fff" stroke-width="2.5"/></g>`;
+    const p = t.polygon, sp = p.map(toS); o = `<polygon points="${sp}" fill="#8B5A3A14" stroke="#8B5A3A" stroke-width="2"/>`;
+    E.edges(p).forEach(e => { const a = toS(e.a), b = toS(e.b), m = [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2], on = s.kind === 'edge' && s.i === e.i; if (on) o += `<line x1="${a[0]}" y1="${a[1]}" x2="${b[0]}" y2="${b[1]}" stroke="#8B5A3A" stroke-width="6"/>`; if (e.len * v.k > 26 || on) o += circ(m, `e${e.i}`, 10, on ? 'style="fill:#8B5A3A"' : ''); });
+    const b = E.bbox(p), c = toS([(b.x0 + b.x1) / 2, (b.y0 + b.y1) / 2]); o += `<g data-h="move"><circle cx="${c[0]}" cy="${c[1]}" r="17" fill="#8B5A3A"/><path d="M${c[0] - 8} ${c[1]}h16M${c[0]} ${c[1] - 8}v16" stroke="#fff" stroke-width="2.5"/></g>`;
   }
   cv.innerHTML = `<style>${d.css}</style><g transform="translate(${v.x} ${v.y}) scale(${v.k / px})">${d.body}</g>${o}`;
 }
@@ -137,6 +144,7 @@ const TABS = [['edit', 'Rediger'], ['room', 'Rom'], ['open', 'Dør/vindu'], ['fi
 function tabs() { $('#tabs').innerHTML = TABS.map(([k, n]) => `<button data-t="${k}" class="${S.tab === k ? 'on' : ''}"><svg viewBox="0 0 24 24"><path d="${ICON[k]}"/></svg>${n}</button>`).join(''); }
 $('#tabs').onclick = e => { const b = e.target.closest('button'); if (!b) return; S.tab = b.dataset.t; S.place = null; if (S.tab !== 'edit') S.sel = null; shots = null; draw(); };
 $('#floors').onclick = e => { const b = e.target.closest('button'); if (!b) return; if (b.dataset.f === '+') { edit(() => { const i = E.FLOOR_ORDER.indexOf(S.plan.floors.at(-1).name); S.plan.floors.push(E.newFloor(E.FLOOR_ORDER[i + 1] || 'Loft')); S.floor = S.plan.floors.length - 1; S.sel = null; }); return fit(), draw(); } const i = +b.dataset.f; if (i === S.floor && S.tab === 'edit') { S.sel = null; S.floorPanel = !S.floorPanel; } else { S.floor = i; S.sel = null; S.floorPanel = false; } fit(); draw(); };
+$('#light').onclick = $('#light').onkeydown = () => { $('#light').hidden = true; };
 $('#warn').onclick = () => { S.warnOpen = true; drawPanel(); };
 const head = t => `<div class="head"><h2>${esc(t)}</h2><button class="x" data-a="close" aria-label="Lukk">×</button></div>`;
 const num = (n, k, v) => `<div class="num"><span>${n}</span><button data-a="dec" data-k="${k}" aria-label="Mindre">−</button><input inputmode="decimal" data-k="${k}" value="${Math.round(v * 100)}" aria-label="${n} i cm"><button data-a="inc" data-k="${k}" aria-label="Større">+</button></div>`;
@@ -156,8 +164,14 @@ function drawPanel() {
   else if (t && s.kind === 'open') h = head(OPEN[t.kind]) + `<div class="row scroll">${Object.entries(OPEN).map(([k, n]) => `<button class="chip ${t.kind === k ? 'on' : ''}" data-okind="${k}">${n}</button>`).join('')}</div><div class="row">${num('Bredde', 'w', t.w)}${['door', 'double'].includes(t.kind) ? btn('side', 'Snu retning') : ''}${t.kind === 'door' ? btn('hinge', 'Bytt hengsel') : ''}${btn('del', 'Slett', 'bad')}</div>`;
   else if (t && s.kind === 'fix') h = head(E.FIXTURES[t.type]?.name || 'Innredning') + `<div class="row">${num('Bredde', 'w', t.w)}${num('Dybde', 'd', t.d)}</div><div class="row">${btn('rot', 'Roter 90°')}${btn('rot15', 'Roter 15°')}${btn('mirror', 'Speil')}${btn('dup', 'Dupliser')}${btn('del', 'Slett', 'bad')}</div>`;
   else if (t && s.kind === 'label') h = head('Tekst') + `<label class="f">Tekst<input data-label value="${esc(t.text)}"></label><div class="row">${btn('del', 'Slett', 'bad')}</div>`;
-  else if (!floor().rooms.length) h = '<h2>Ingen rom ennå</h2><p class="note">Skann boligen, eller velg «Rom» for å tegne for hånd.</p>';
+  if (S.photos?.length && S.tab === 'edit' && !S.warnOpen && (!t || s.kind === 'room' || s.kind === 'edge')) h += photoStrip(t);
+  if (!h && !floor().rooms.length) h = '<h2>Ingen rom ennå</h2><p class="note">Skann boligen, eller velg «Rom» for å tegne for hånd.</p>';
+  if (!h) h = `<h2>Rediger plantegningen</h2><p class="note">Klikk på et rom, en dør, et vindu eller et møbel for å endre det. Dra på tom bakgrunn for å flytte tegningen, og rull for å zoome.</p><p class="note"><kbd>Ctrl</kbd> + <kbd>Z</kbd> angrer. <kbd>Delete</kbd> sletter det du har valgt.</p>`;
   const y = panel.dataset.key === S.tab + (s?.id || '') ? panel.scrollTop : 0; panel.dataset.key = S.tab + (s?.id || ''); panel.hidden = !h; panel.innerHTML = h; panel.scrollTop = y;
+}
+function photoStrip(room) {
+  const list = S.photos.filter(p => !room || p.room === room.id).slice(0, 24); if (!list.length) return room ? '<h3>Bilder fra skannen</h3><p class="note">Ingen bilder av dette rommet.</p>' : '';
+  return `<h3>${room ? 'Bilder av rommet' : 'Bilder fra skannen'}</h3><div class="photos">${list.map(p => `<button data-photo="${esc(p.url)}"><img loading="lazy" src="${esc(p.url)}" alt="Bilde fra skannen"></button>`).join('')}</div>`;
 }
 const CNAMES = { wall: 'Vegger', dry: 'Tørre rom', wet: 'Våtrom', outdoor: 'Uteplass', fixture: 'Innredning', line: 'Streker', label: 'Romnavn', text: 'Tittel og tekst', background: 'Bakgrunn' };
 function stylePanel() {
@@ -174,12 +188,12 @@ function stylePanel() {
 }
 function exportPanel() {
   const n = S.plan.floors.filter(f => f.rooms.length).length;
-  return `<div class="head"><h2>${n} ${n === 1 ? 'etasje' : 'etasjer'} i stilen ${esc(style().name)}</h2></div><div class="row">${S.host.deliver ? btn('deliver', 'Lever til portal', 'pri') : ''}${btn('jpg', 'JPG per etasje', S.host.deliver ? '' : 'pri')}${S.host.demo ? '' : btn('pdf', 'PDF') + btn('svg', 'SVG')}</div>${S.host.demo ? '<p class="note">Eksempelbolig fra en simulert skann. Hold fingeren på et bilde for å lagre det.</p>' : ''}${shots ? `<div class="shots">${shots.map(f => `<figure>${f.mime === 'image/jpeg' ? `<img src="${f.url}" alt="${esc(f.name)}">` : ''}<figcaption><a download="${esc(f.name)}" href="${f.url}">${esc(f.name)}</a></figcaption></figure>`).join('')}</div>` : ''}`;
+  return `<div class="head"><h2>${n} ${n === 1 ? 'etasje' : 'etasjer'} i stilen ${esc(style().name)}</h2></div><div class="row">${S.host.deliver ? btn('deliver', 'Lever plantegningene', 'pri') : ''}${btn('jpg', 'JPG per etasje', S.host.deliver ? '' : 'pri')}${S.host.demo ? '' : btn('pdf', 'PDF') + btn('svg', 'SVG')}</div>${S.host.demo ? '<p class="note">Eksempelbolig fra en simulert skann. Hold fingeren på et bilde for å lagre det.</p>' : ''}${shots ? `<div class="shots">${shots.map(f => `<figure>${f.mime === 'image/jpeg' ? `<img src="${f.url}" alt="${esc(f.name)}">` : ''}<figcaption><a download="${esc(f.name)}" href="${f.url}">${esc(f.name)}</a></figcaption></figure>`).join('')}</div>` : ''}`;
 }
 const cur = () => { const t = target(); return S.sel?.kind === 'fix' || S.sel?.kind === 'open' ? t : null; };
 const setNum = (k, v) => edit(() => { const t = cur(); if (!t) return; v = Math.max(k === 'w' ? 0.2 : 0.04, Math.min(12, v)); if (S.sel.kind === 'open') { t.w = v; E.snapOpening(floor(), t); } else { const o = { ...t }; resize(t, o, k === 'w' ? v : t.w, k === 'd' ? v : t.d); } });
 const ACT = {
-  close() { S.sel = null; S.floorPanel = false; S.warnOpen = false; S.tab = 'edit'; }, warnDone() { S.plan.warnings = []; S.warnOpen = false; save(); }, del: () => remove(),
+  close() { S.sel = null; S.floorPanel = false; S.warnOpen = false; S.tab = 'edit'; }, rebuild() { send({ type: 'rebuild' }); }, warnDone() { S.plan.warnings = []; S.warnOpen = false; save(); }, del: () => remove(),
   hide: () => edit(() => { target().hideName = !target().hideName; }), split: () => edit(() => { E.splitEdge(target(), S.sel.i); S.sel = { kind: 'room', id: S.sel.id }; }),
   calib() { const e = E.edges(target().polygon)[S.sel.i], v = parseFloat($('[data-len]').value.replace(',', '.')) / 100; if (!(v > 0.3) || v / e.len > 1.6 || v / e.len < 0.6) return toast('Sjekk målet – det avviker for mye'); edit(() => E.calibrate(S.plan, v / e.len)); fit(); toast(`Skalert ${(100 * (v / e.len - 1)).toFixed(1).replace('.', ',')} %`); },
   side: () => edit(() => { target().side *= -1; }), hinge: () => edit(() => { target().hinge *= -1; }), rot: () => edit(() => { target().angle = E.normAngle(target().angle + Math.PI / 2); }), rot15: () => edit(() => { target().angle = E.normAngle(target().angle + Math.PI / 12); }),
@@ -193,6 +207,7 @@ function addStyle(s) { S.styles.unshift(s); S.styleId = s.id; saveStyles(); save
 const setStyle = fn => { fn(style()); saveStyles(); $('#page').innerHTML = E.renderPage(S.plan, S.floor, style(), { measure }); };
 panel.addEventListener('click', e => {
   const b = e.target.closest('button'); if (!b) return; const d = b.dataset;
+  if (d.photo) { const l = $('#light'); l.hidden = false; l.innerHTML = `<img src="${esc(d.photo)}" alt="Bilde fra skannen">`; return l.focus(); }
   if (d.a === 'inc' || d.a === 'dec') return setNum(d.k, cur()[d.k] + (d.a === 'inc' ? 0.05 : -0.05));
   if (d.a?.startsWith('rmlogo:')) { style().logos[d.a.slice(7)] = null; saveStyles(); return draw(); }
   if (d.a) { ACT[d.a]?.(); return draw(); }
@@ -232,13 +247,6 @@ async function jpeg(svg, W, H) {
   for (let i = 0; i < 2; i++) { x.fillStyle = '#fff'; x.fillRect(0, 0, W, H); x.drawImage(im, 0, 0, W, H); await new Promise(r => setTimeout(r, 160)); }
   return new Uint8Array(await (await new Promise(r => c.toBlob(r, 'image/jpeg', 0.95))).arrayBuffer());
 }
-export function makePdf(pages) {
-  const te = new TextEncoder(), parts = [], off = []; let len = 0; const add = d => { const b = typeof d === 'string' ? te.encode(d) : d; parts.push(b); len += b.length; }, obj = (i, ...b) => { off[i] = len; add(`${i} 0 obj\n`); b.forEach(add); add('\nendobj\n'); };
-  add('%PDF-1.4\n'); obj(1, '<</Type/Catalog/Pages 2 0 R>>'); obj(2, `<</Type/Pages/Count ${pages.length}/Kids[${pages.map((_, i) => `${3 + i * 3} 0 R`).join(' ')}]>>`);
-  pages.forEach((p, i) => { const k = 842 / Math.max(p.w, p.h), w = (p.w * k).toFixed(1), h = (p.h * k).toFixed(1), n = 3 + i * 3, s = `q ${w} 0 0 ${h} 0 0 cm /I Do Q`; obj(n, `<</Type/Page/Parent 2 0 R/MediaBox[0 0 ${w} ${h}]/Contents ${n + 1} 0 R/Resources<</XObject<</I ${n + 2} 0 R>>>>>>`); obj(n + 1, `<</Length ${s.length}>>stream\n${s}\nendstream`); obj(n + 2, `<</Type/XObject/Subtype/Image/Width ${p.w}/Height ${p.h}/ColorSpace/DeviceRGB/BitsPerComponent 8/Filter/DCTDecode/Length ${p.data.length}>>stream\n`, p.data, '\nendstream'); });
-  const x = len, N = 3 + pages.length * 3; add(`xref\n0 ${N}\n0000000000 65535 f \n` + Array.from({ length: N - 1 }, (_, i) => `${String(off[i + 1]).padStart(10, '0')} 00000 n \n`).join('') + `trailer<</Size ${N}/Root 1 0 R>>\nstartxref\n${x}\n%%EOF`);
-  const out = new Uint8Array(len); let o = 0; parts.forEach(p => { out.set(p, o); o += p.length; }); return out;
-}
 async function doExport(kind, deliver = false) {
   const st = style(), [, W, H] = E.PAGES[st.page], idx = S.plan.floors.map((f, i) => i).filter(i => S.plan.floors[i].rooms.length); if (!idx.length) return toast('Ingen rom å eksportere');
   toast('Lager filer …'); await ready(); const base = (S.project.address || 'Plantegning').replace(/[^\wæøåÆØÅ .-]/g, '').trim(), files = [];
@@ -246,9 +254,9 @@ async function doExport(kind, deliver = false) {
   if (kind === 'svg') svgs.forEach(v => files.push({ name: `${base} - ${v.n}.svg`, mime: 'image/svg+xml', data: new TextEncoder().encode(v.s) }));
   else { const js = []; for (const v of svgs) js.push({ ...v, w: W, h: H, data: await jpeg(v.s, W, H) }); if (kind === 'pdf') files.push({ name: `${base}.pdf`, mime: 'application/pdf', data: makePdf(js) }); else js.forEach(v => files.push({ name: `${base} - ${v.n}.jpg`, mime: 'image/jpeg', data: v.data })); }
   shots?.forEach(f => URL.revokeObjectURL(f.url)); shots = files.map(f => ({ name: f.name, mime: f.mime, url: URL.createObjectURL(new Blob([f.data], { type: f.mime })) })); S.tab = 'export'; draw();
-  send({ type: 'export', deliver, files: files.map(f => ({ name: f.name, mime: f.mime, base64: b64(f.data) })) }); toast(deliver ? 'Sendes til portalen' : 'Ferdig');
+  send({ type: 'export', deliver, files }); toast(deliver ? 'Leveres …' : 'Ferdig');
 }
 S.styles = mergeStyles([]);
-if (wk || framed) { draw(); ready().then(() => { draw(); send({ type: 'ready' }); }); }
-else { let st = {}, sy; try { st = JSON.parse(localStorage.planskann || '{}'); sy = JSON.parse(localStorage.planskannStyles || 'null'); } catch { /* nothing stored */ } S.styles = mergeStyles(sy || []); S.styleId = st.styleId || 'varm'; ready().then(() => window.PlanStudio.load({ project: { address: 'Eksempelbolig' }, plan: st.plan, scan: globalThis.__DEMO_SCAN__, styleId: S.styleId, host: { demo: true } })); }
-addEventListener('resize', () => { fit(); canvas(); });
+const ro = new ResizeObserver(() => { if (!g) { fit(); canvas(); } }); ro.observe(cv); off.signal.addEventListener('abort', () => ro.disconnect());
+return studio;
+}

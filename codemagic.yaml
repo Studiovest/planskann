@@ -7,11 +7,9 @@ workflows:
     max_build_duration: 40
     integrations: { app_store_connect: planskann }
     environment:
-      node: 22
       xcode: latest
       ios_signing: { distribution_type: app_store, bundle_identifier: no.studiovest.planskann }
     scripts:
-      - { name: Editor, script: "npm ci && npm run build && npm test" }
       - { name: Prosjekt, script: "brew install xcodegen && cd ios && xcodegen generate" }
       - { name: Signering, script: xcode-project use-profiles --project ios/Planskann.xcodeproj }
       - { name: Versjon, script: "cd ios && agvtool new-version -all $BUILD_NUMBER" }

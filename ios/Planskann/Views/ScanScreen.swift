@@ -11,13 +11,15 @@ import SwiftUI
     let controller = ScanViewController()
     private(set) var captured: CapturedRoom?
     private var recorder: ScanRecorder?
+    private var folder: (UUID) -> URL? = { _ in nil }
+    private(set) var roomId = UUID()
 
-    func setUp(recordingFolder: URL?) {
-        recorder = recordingFolder.map(ScanRecorder.init)
+    func setUp(folder: @escaping (UUID) -> URL?) {
+        self.folder = folder
         controller.onRoom = { [weak self] r in self?.captured = r; self?.name = ScanModel.suggest(r); self?.phase = .naming }
         controller.onError = { [weak self] e in self?.recorder?.stop(); self?.error = e; self?.phase = .ready }
     }
-    func start() { phase = .capturing; controller.startRoom(); recorder?.start(controller.arSession) }
+    func start() { roomId = UUID(); recorder = folder(roomId).map(ScanRecorder.init); phase = .capturing; controller.startRoom(); recorder?.start(controller.arSession) }
     func finish() { phase = .processing; recorder?.stop(); controller.finishRoom() }
     func take() -> CapturedRoom? { defer { captured = nil; phase = .ready }; return captured }
     func end() { recorder?.stop(); controller.end() }
@@ -51,11 +53,10 @@ struct ScanScreen: View {
             ScanCamera(controller: scan.controller).ignoresSafeArea()
             VStack(spacing: 12) { top; Spacer(); if scan.phase == .naming { naming } else { bottom } }.padding()
         }
-        .statusBarHidden().interactiveDismissDisabled()
+        .font(.text()).environment(\.colorScheme, .light).tint(Color.brown).statusBarHidden().interactiveDismissDisabled()
         .onAppear {
             scan.floor = app.project(id).map { $0.rooms.last?.floor ?? $0.firstFloor } ?? "1.etasje"
-            let folder = try? app.files.folder(id, "recording/\(scan.session.uuidString)")
-            scan.setUp(recordingFolder: record ? folder : nil)
+            scan.setUp { [files = app.files, record] room in record ? (try? files.recordingFolder(id, room: room)) : nil }
         }
         .onDisappear { scan.end() }
         .alert("Skanning", isPresented: Binding(get: { scan.error != nil }, set: { if !$0 { scan.error = nil } })) { Button("OK") {} } message: { Text(scan.error ?? "") }
@@ -64,46 +65,46 @@ struct ScanScreen: View {
         HStack(alignment: .top) {
             Menu {
                 ForEach(Floors.choices, id: \.self) { f in Button(f) { scan.floor = f } }
-            } label: { Label(scan.floor, systemImage: "square.3.layers.3d").padding(12).background(.regularMaterial, in: Capsule()) }
+            } label: { Label(scan.floor, systemImage: "square.3.layers.3d").padding(12).background(.thickMaterial, in: Capsule()) }
                 .disabled(scan.phase != .ready)
             Spacer()
-            if !rooms.isEmpty { MiniMap(rooms: rooms.compactMap { app.files.room($0.id, project: id) }.filter { $0.session == scan.session.uuidString }).frame(width: 120, height: 120).background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14)) }
+            if !rooms.isEmpty { MiniMap(rooms: rooms.compactMap { app.files.room($0.id, project: id) }.filter { $0.session == scan.session.uuidString }).frame(width: 120, height: 120).background(.thickMaterial, in: RoundedRectangle(cornerRadius: 14)) }
         }
     }
     @ViewBuilder private var bottom: some View {
         switch scan.phase {
         case .capturing:
-            Button { scan.finish() } label: { Text("Rommet er ferdig").frame(maxWidth: .infinity) }.buttonStyle(.borderedProminent).controlSize(.large)
-        case .processing: ProgressView("Behandler rommet …").padding().background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14))
+            Button { scan.finish() } label: { Text("Rommet er ferdig").frame(maxWidth: .infinity) }.buttonStyle(MainButton())
+        case .processing: ProgressView("Behandler rommet …").padding().background(.thickMaterial, in: RoundedRectangle(cornerRadius: 14))
         default:
             VStack(spacing: 10) {
                 Text(rooms.isEmpty ? "Stå midt i rommet. Gå sakte langs veggene og hold telefonen rett frem." : "\(rooms.count) rom på \(scan.floor). Gå til neste rom uten å lukke appen.").multilineTextAlignment(.center)
-                Button { scan.start() } label: { Text(rooms.isEmpty ? "Skann første rom" : "Skann neste rom").frame(maxWidth: .infinity) }.buttonStyle(.borderedProminent).controlSize(.large)
+                Button { scan.start() } label: { Text(rooms.isEmpty ? "Skann første rom" : "Skann neste rom").frame(maxWidth: .infinity) }.buttonStyle(MainButton())
                 HStack {
                     if !rooms.isEmpty { Button("Neste etasje") { scan.floor = Floors.next(after: scan.floor) } }
                     Spacer()
                     Button("Avslutt skanning") { scan.end(); dismiss() }
                 }
-            }.padding().background(.regularMaterial, in: RoundedRectangle(cornerRadius: 18))
+            }.padding().background(.thickMaterial, in: RoundedRectangle(cornerRadius: 18))
         }
     }
     private var naming: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("Hva heter rommet?").font(.headline)
+            Text("Hva heter rommet?").font(.display(24))
             TextField("Navn", text: $scan.name).textFieldStyle(.roundedBorder).submitLabel(.done)
             ScrollView(.horizontal, showsIndicators: false) { HStack { ForEach(names, id: \.self) { n in Button(n) { scan.name = n }.buttonStyle(.bordered) } } }
             HStack {
-                Button("Skann på nytt", role: .destructive) { _ = scan.take(); scan.start() }
+                Button("Skann på nytt", role: .destructive) { _ = scan.take(); scan.start() }.font(.strong())
                 Spacer()
-                Button("Lagre rom") { store() }.buttonStyle(.borderedProminent)
+                Button("Lagre rom") { store() }.buttonStyle(MainButton()).frame(width: 170)
             }
-        }.padding().background(.regularMaterial, in: RoundedRectangle(cornerRadius: 18))
+        }.padding().background(.thickMaterial, in: RoundedRectangle(cornerRadius: 18))
     }
     private func store() {
         guard let r = scan.take() else { return }
         var name = scan.name.trimmingCharacters(in: .whitespaces); if name.isEmpty { name = "Rom" }
         if name == "Soverom" { let n = app.project(id)?.rooms.filter { $0.name.hasPrefix("Soverom") }.count ?? 0; if n > 0 { name += " \(n + 1)" } }
-        app.addRoom(RoomConverter.convert(r, id: UUID(), session: scan.session, name: name), raw: try? JSONEncoder().encode(r), floor: scan.floor, to: id)
+        app.addRoom(RoomConverter.convert(r, id: scan.roomId, session: scan.session, name: name), raw: try? JSONEncoder().encode(r), floor: scan.floor, to: id)
     }
 }
 /// Small outline of the floor so far, to spot rooms that were missed.
@@ -117,7 +118,7 @@ struct MiniMap: View {
             let k = min((size.width - 20) / max(x1 - x0, 1), (size.height - 20) / max(y1 - y0, 1))
             for s in shapes {
                 var p = Path(); p.addLines(s.map { CGPoint(x: 10 + ($0[0] - x0) * k, y: 10 + ($0[1] - y0) * k) }); p.closeSubpath()
-                ctx.fill(p, with: .color(.teal.opacity(0.25))); ctx.stroke(p, with: .color(.primary), lineWidth: 1.5)
+                ctx.fill(p, with: .color(Color.sand.opacity(0.35))); ctx.stroke(p, with: .color(.primary), lineWidth: 1.5)
             }
         }.accessibilityLabel("\(rooms.count) rom skannet")
     }

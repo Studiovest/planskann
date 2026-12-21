@@ -16,15 +16,24 @@ final class CoreTests: XCTestCase {
         let q = try XCTUnwrap(try ProjectFiles(root: f.root).loadAll().first); XCTAssertEqual(q.address, p.address)
         let s = try XCTUnwrap(f.scan(q)); XCTAssertEqual(s.floors.map(\.name), ["Kjeller", "2.etasje"]); XCTAssertEqual(s.floors[1].rooms[0].name, "Hovedsoverom")
     }
-    func testNewExportReplacesOldAndNamesAreSafe() throws {
+    func testFinishedFilesReplaceOldAndNamesAreSafe() throws {
         let f = try files(), id = UUID()
-        _ = try f.saveExports([("A - Kjeller.jpg", Data([1])), ("A - Loft.jpg", Data([1]))], id); _ = try f.saveExports([("../../A - Kjeller.jpg", Data([2]))], id)
-        XCTAssertEqual(f.exports(id).count, 1); XCTAssertFalse(f.exports(id)[0].lastPathComponent.contains("/")); XCTAssertEqual(try Data(contentsOf: f.exports(id)[0]), Data([2]))
+        try f.saveFinished([("A - Kjeller.jpg", Data([1])), ("A - Loft.jpg", Data([1]))], id); try f.saveFinished([("../../A - Kjeller.jpg", Data([2]))], id)
+        XCTAssertEqual(f.finished(id).count, 1); XCTAssertFalse(f.finished(id)[0].lastPathComponent.contains("/")); XCTAssertEqual(try Data(contentsOf: f.finished(id)[0]), Data([2]))
     }
-    func testRebuildKeepsBackup() throws { let f = try files(), id = UUID(); try f.savePlan(Data("a".utf8), id); try f.removePlan(id); XCTAssertNil(f.plan(id)); XCTAssertEqual(try Data(contentsOf: f.folder(id).appendingPathComponent("plan-forrige.json")), Data("a".utf8)) }
+    func testPhotosAreSpreadOverTheRoomAndRemovedWithIt() throws {
+        let f = try files(), p = UUID(), r = UUID(), dir = try f.recordingFolder(p, room: r)
+        for i in 1...40 { try Data([1]).write(to: dir.appendingPathComponent(String(format: "%05d.jpg", i))) }; try Data([1]).write(to: dir.appendingPathComponent("00001.depth"))
+        let n = f.photos(p, room: r).map(\.lastPathComponent); XCTAssertEqual(n.count, 8); XCTAssertEqual(n.first, "00001.jpg"); XCTAssertEqual(n.last, "00040.jpg"); XCTAssertEqual(Set(n).count, 8)
+        try f.deleteRoom(r, project: p); XCTAssertTrue(f.photos(p, room: r).isEmpty)
+    }
+    func testStage() {
+        var p = Project(); XCTAssertEqual(p.stage, .waiting); p.rooms = [.init(name: "Bod", floor: "Kjeller")]; XCTAssertEqual(p.stage, .notSent)
+        p.status = .scanned; XCTAssertEqual(p.stage, .sent); p.needsUpload = true; XCTAssertEqual(p.stage, .notSent); p.needsUpload = false; p.status = .delivered; XCTAssertEqual(p.stage, .delivered)
+    }
     func testRecordingsExpire() throws {
-        let f = try files(); var p = Project(); p.updated = Date(timeIntervalSinceNow: -40 * 86400); try f.save(p); let r = try f.folder(p.id, "recording"); try f.savePlan(Data(), p.id)
-        f.removeRecordings(olderThan: 60); XCTAssertTrue(FileManager.default.fileExists(atPath: r.path)); f.removeRecordings(olderThan: 30); XCTAssertFalse(FileManager.default.fileExists(atPath: r.path)); XCTAssertNotNil(f.plan(p.id))
+        let f = try files(); var p = Project(); p.updated = Date(timeIntervalSinceNow: -40 * 86400); try f.save(p); let r = try f.folder(p.id, "recording")
+        f.removeRecordings(olderThan: 60); XCTAssertTrue(FileManager.default.fileExists(atPath: r.path)); f.removeRecordings(olderThan: 30); XCTAssertFalse(FileManager.default.fileExists(atPath: r.path)); XCTAssertEqual(f.loadAll().count, 1)
     }
     func testLinksAndHosts() {
         XCTAssertEqual(DeepLink(URL(string: "planskann://scan?host=portal.no&project=7")!), .scan(host: "portal.no", project: "7"))
@@ -42,9 +51,11 @@ final class CoreTests: XCTestCase {
         guard let u = env["PLANSKANN_TEST_URL"].flatMap(URL.init(string:)), let code = env["PLANSKANN_TEST_CODE"] else { throw XCTSkip("no server") }
         let paired = try await PortalClient.pair(base: u, code: code, device: "Test"); let c = PortalClient(base: u, key: paired.key)
         var p = Project(); p.address = "Ærfuglveien 3 B"; let r = try await c.save(p), again = try await c.save(p); XCTAssertEqual(r.id, again.id); p.remoteId = r.id
-        let rev = try await c.savePlan(r.id, plan: Data(#"{"version":1,"floors":[{"name":"1.etasje"}]}"#.utf8), rev: r.rev, style: "varm"); XCTAssertEqual(rev, 1)
-        do { _ = try await c.savePlan(r.id, plan: Data(#"{"floors":[]}"#.utf8), rev: 0, style: nil); XCTFail("should conflict") } catch let e as PortalError { XCTAssertEqual(e.status, 409) }
-        try await c.upload(r.id, name: "Ærfuglveien 3 B - 1.etasje.jpg", data: Data([1, 2, 3])); let d = try await c.deliver(r.id); XCTAssertEqual(d.status, "delivered")
-        let (back, plan) = try await c.project(r.id); XCTAssertEqual(back.address, "Ærfuglveien 3 B"); XCTAssertNotNil(plan); let found = try await c.projects(search: "fugl"); XCTAssertEqual(found.count, 1)
+        let f = try files(), room1 = UUID(); p.rooms = [.init(id: room1, name: "Stue", floor: "1.etasje")]
+        var sc = room(room1, "Rom"); sc.polygon = [[0, 0], [5, 0.02], [5.01, 4], [0, 4]]; sc.objects = [.init(category: "sofa", x: 1.5, y: 3.5, angle: 3.14, w: 2.2, d: 0.9, h: 0.8, elev: 0.4)]
+        try f.saveRoom(sc, raw: nil, project: p.id); let doc = try XCTUnwrap(f.scan(p)), done = try await c.sendScan(r.id, doc); XCTAssertEqual(done.status, "scanned")
+        try await c.clearPhotos(r.id); try await c.sendPhoto(r.id, room: room1, name: "00001.jpg", data: Data([1, 2, 3]))
+        let none = try await c.files(r.id); XCTAssertTrue(none.isEmpty); let back = try await c.project(r.id); XCTAssertEqual(back.address, "Ærfuglveien 3 B"); let found = try await c.projects(search: "fugl"); XCTAssertEqual(found.first?.status, "scanned")
+        do { _ = try await c.sendScan(r.id, ScanDocument(rooms: [])); XCTFail("empty scan accepted") } catch let e as PortalError { XCTAssertEqual(e.status, 400) }
     }
 }

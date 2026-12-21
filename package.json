@@ -8,9 +8,20 @@
     "test": "node --test engine/test/*.test.js server/test/*.test.js",
     "server": "node server/server.js"
   },
-  "dependencies": { "clipper-lib": "^6.4.2" },
+  "dependencies": {
+    "clipper-lib": "^6.4.2",
+    "qrcode-generator": "^2.0.4"
+  },
   "devDependencies": {
-    "@fontsource/almarai": "*", "@fontsource/playfair-display": "*", "@fontsource/libre-baskerville": "*",
-    "@fontsource/inter": "*", "@fontsource/montserrat": "*", "@fontsource/lora": "*", "esbuild": "*"
+    "@fontsource/almarai": "*",
+    "@fontsource/gloock": "^5.3.1",
+    "@fontsource/hanken-grotesk": "^5.3.1",
+    "@fontsource/inter": "*",
+    "@fontsource/libre-baskerville": "*",
+    "@fontsource/lora": "*",
+    "@fontsource/montserrat": "*",
+    "@fontsource/ms-madi": "^5.3.1",
+    "@fontsource/playfair-display": "*",
+    "esbuild": "*"
   }
 }

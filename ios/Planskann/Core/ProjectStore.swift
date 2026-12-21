@@ -23,16 +23,6 @@ final class ProjectFiles {
     func save(_ p: Project) throws { try Self.encoder.encode(p).write(to: folder(p.id).appendingPathComponent("project.json"), options: .atomic) }
     func delete(_ id: UUID) throws { try fm.removeItem(at: folder(id)) }
 
-    func plan(_ id: UUID) -> Data? { (try? folder(id)).flatMap { try? Data(contentsOf: $0.appendingPathComponent("plan.json")) } }
-    func savePlan(_ data: Data, _ id: UUID) throws { try data.write(to: folder(id).appendingPathComponent("plan.json"), options: .atomic) }
-    func removePlan(_ id: UUID) throws {
-        let u = try folder(id).appendingPathComponent("plan.json")
-        if fm.fileExists(atPath: u.path) {
-            // Keep the edited drawing as a backup when a new scan replaces it.
-            let b = try folder(id).appendingPathComponent("plan-forrige.json")
-            try? fm.removeItem(at: b); try fm.moveItem(at: u, to: b)
-        }
-    }
     func saveRoom(_ r: ScanDocument.Room, raw: Data?, project: UUID) throws {
         let dir = try folder(project, "scan")
         try Self.encoder.encode(r).write(to: dir.appendingPathComponent("\(r.id).json"), options: .atomic)
@@ -41,6 +31,7 @@ final class ProjectFiles {
     func deleteRoom(_ id: UUID, project: UUID) throws {
         let dir = try folder(project, "scan")
         for n in ["\(id.uuidString).json", "\(id.uuidString).raw.json"] { try? fm.removeItem(at: dir.appendingPathComponent(n)) }
+        try? fm.removeItem(at: root.appendingPathComponent("projects/\(project.uuidString)/recording/\(id.uuidString)"))
     }
     func room(_ id: UUID, project: UUID) -> ScanDocument.Room? {
         (try? folder(project, "scan")).flatMap { try? Data(contentsOf: $0.appendingPathComponent("\(id.uuidString).json")) }.flatMap { try? Self.decoder.decode(ScanDocument.Room.self, from: $0) }
@@ -51,14 +42,30 @@ final class ProjectFiles {
         return rooms.isEmpty ? nil : ScanDocument(rooms: rooms)
     }
 
-    func exports(_ id: UUID) -> [URL] {
-        ((try? fm.contentsOfDirectory(at: folder(id, "export"), includingPropertiesForKeys: nil)) ?? []).sorted { $0.lastPathComponent < $1.lastPathComponent }
+    /// Finished floor plans fetched from the web app.
+    func finished(_ id: UUID) -> [URL] {
+        ((try? fm.contentsOfDirectory(at: folder(id, "ferdig"), includingPropertiesForKeys: nil)) ?? []).sorted { $0.lastPathComponent < $1.lastPathComponent }
     }
-    /// Replaces the last export, so old floors are never delivered by mistake.
-    func saveExports(_ files: [(name: String, data: Data)], _ id: UUID) throws -> [URL] {
-        try? fm.removeItem(at: folder(id, "export"))
-        let dir = try folder(id, "export")
-        return try files.map { f in let u = dir.appendingPathComponent(Self.safeName(f.name)); try f.data.write(to: u, options: .atomic); return u }
+    /// Replaces the earlier set, so an outdated floor is never shared by mistake.
+    func saveFinished(_ files: [(name: String, data: Data)], _ id: UUID) throws {
+        try? fm.removeItem(at: folder(id, "ferdig"))
+        let dir = try folder(id, "ferdig")
+        for f in files { try f.data.write(to: dir.appendingPathComponent(Self.safeName(f.name)), options: .atomic) }
+    }
+    /// A scan as one file, for uploading by hand when the phone is not connected.
+    func scanFile(_ p: Project) throws -> URL? {
+        guard let s = scan(p) else { return nil }
+        let u = fm.temporaryDirectory.appendingPathComponent(Self.safeName("\(p.title) - skann.json"))
+        try Self.encoder.encode(s).write(to: u, options: .atomic)
+        return u
+    }
+    func recordingFolder(_ project: UUID, room: UUID) throws -> URL { try folder(project, "recording/\(room.uuidString)") }
+    /// A handful of photos spread evenly over the room. Enough to check fixtures by, small enough to send.
+    func photos(_ project: UUID, room: UUID, max: Int = 8) -> [URL] {
+        let dir = root.appendingPathComponent("projects/\(project.uuidString)/recording/\(room.uuidString)")
+        let all = ((try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)) ?? []).filter { $0.pathExtension == "jpg" }.sorted { $0.lastPathComponent < $1.lastPathComponent }
+        guard all.count > max else { return all }
+        return (0..<max).map { all[$0 * (all.count - 1) / (max - 1)] }
     }
     static func safeName(_ s: String) -> String {
         let n = String(s.map { $0.isLetter || $0.isNumber || " .-_()".contains($0) ? $0 : "-" }).trimmingCharacters(in: CharacterSet(charactersIn: ". "))
@@ -74,6 +81,4 @@ final class ProjectFiles {
 
     func read<T: Decodable>(_ name: String, as: T.Type) -> T? { (try? Data(contentsOf: root.appendingPathComponent(name))).flatMap { try? Self.decoder.decode(T.self, from: $0) } }
     func write<T: Encodable>(_ v: T, to name: String) throws { try Self.encoder.encode(v).write(to: root.appendingPathComponent(name), options: .atomic) }
-    func styles() -> Data { (try? Data(contentsOf: root.appendingPathComponent("styles.json"))) ?? Data("[]".utf8) }
-    func saveStyles(_ d: Data) throws { try d.write(to: root.appendingPathComponent("styles.json"), options: .atomic) }
 }

@@ -24,15 +24,31 @@ enum Keychain {
     @Published var pairing: DeepLink?
     @Published var busy = false
     let files: ProjectFiles
-    private var syncing = Set<UUID>()
+    @Published private var syncing = Set<UUID>()
 
     init() {
         let dir = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
         do { files = try ProjectFiles(root: dir) } catch { fatalError("Kan ikke lagre på telefonen: \(error)") }
+        #if DEBUG
+        if CommandLine.arguments.contains("-sample") { Self.sample(files) }
+        #endif
         projects = files.loadAll(); portals = files.read("portals.json", as: [PortalConnection].self) ?? []
         let days = UserDefaults.standard.object(forKey: "recordingDays") as? Int ?? 30
         files.removeRecordings(olderThan: days)
     }
+    #if DEBUG
+    /// Sample homes for automated screenshots, where there is no LiDAR.
+    private static func sample(_ f: ProjectFiles) {
+        guard f.loadAll().isEmpty else { return }
+        var a = Project(); a.address = "Eksempelveien 12"; a.postcode = "5460"; a.city = "Husnes"; a.firstFloor = "Kjeller"; a.needsUpload = true
+        for (n, fl) in [("Kjellerstue", "Kjeller"), ("Bod", "Kjeller"), ("Stue", "1.etasje"), ("Kjøkken", "1.etasje"), ("Bad", "1.etasje")] {
+            let r = ScannedRoom(name: n, floor: fl); a.rooms.append(r); try? f.saveRoom(ScanDocument.Room(id: r.id.uuidString, session: "s", name: n, polygon: [[0, 0], [4, 0], [4, 3], [0, 3]]), raw: nil, project: a.id)
+        }
+        var b = Project(); b.address = "Fjordgata 4"; b.postcode = "5411"; b.city = "Stord"; b.status = .delivered
+        var c = Project(); c.address = "Prøvebakken 7"; c.postcode = "5455"; c.city = "Halsnøy Kloster"
+        [a, b, c].forEach { try? f.save($0) }
+    }
+    #endif
     func project(_ id: UUID) -> Project? { projects.first { $0.id == id } }
     func update(_ id: UUID, touch: Bool = true, _ change: (inout Project) -> Void) {
         guard let i = projects.firstIndex(where: { $0.id == id }) else { return }
@@ -43,17 +59,12 @@ enum Keychain {
     func add(_ p: Project) { projects.insert(p, at: 0); persist(p); path = [p.id]; if p.portalId != nil { Task { await sync(p.id) } } }
     func delete(_ id: UUID) { do { try files.delete(id); projects.removeAll { $0.id == id }; path.removeAll { $0 == id } } catch { message = error.localizedDescription } }
 
-    // MARK: Editor
-    func savePlan(_ id: UUID, plan: Data, style: String?) {
-        guard plan != files.plan(id) || style != project(id)?.styleId else { return }
-        do { try files.savePlan(plan, id); update(id) { $0.hasPlan = true; $0.styleId = style ?? $0.styleId; if $0.status == .new { $0.status = .draft }; $0.needsSync = $0.portalId != nil } } catch { message = error.localizedDescription }
-    }
     func addRoom(_ room: ScanDocument.Room, raw: Data?, floor: String, to id: UUID) {
         guard let rid = UUID(uuidString: room.id) else { return }
-        do { try files.saveRoom(room, raw: raw, project: id); update(id) { $0.rooms.append(ScannedRoom(id: rid, name: room.name, floor: floor)) } } catch { message = error.localizedDescription }
+        do { try files.saveRoom(room, raw: raw, project: id); update(id) { $0.rooms.append(ScannedRoom(id: rid, name: room.name, floor: floor)); $0.needsUpload = true } } catch { message = error.localizedDescription }
     }
-    /// Builds a new drawing from all scanned rooms the next time the editor opens.
-    func rebuild(_ id: UUID) { do { try files.removePlan(id); update(id) { $0.hasPlan = false } } catch { message = error.localizedDescription } }
+    func removeRoom(_ room: UUID, from id: UUID) { try? files.deleteRoom(room, project: id); update(id) { $0.rooms.removeAll { $0.id == room }; $0.needsUpload = !$0.rooms.isEmpty } }
+    func renameRoom(_ room: UUID, _ name: String, in id: UUID) { update(id) { if let i = $0.rooms.firstIndex(where: { $0.id == room }) { $0.rooms[i].name = name; $0.needsUpload = true } } }
 
     // MARK: Portals
     func client(_ id: UUID?) -> PortalClient? {
@@ -68,12 +79,12 @@ enum Keychain {
             let h = url.absoluteString.replacingOccurrences(of: "https://", with: "")
             if let i = portals.firstIndex(where: { $0.host == h && $0.name == r.organisation }) { Keychain.set(r.key, portals[i].id) }
             else { let c = PortalConnection(name: r.organisation, host: h); Keychain.set(r.key, c.id); portals.append(c); savePortals() }
-            message = "Koblet til \(r.organisation)"; return true
+            message = "Koblet til \(r.organisation)"; Task { await refresh() }; return true
         } catch { message = error.localizedDescription; return false }
     }
     func disconnect(_ c: PortalConnection) {
         Keychain.remove(c.id); portals.removeAll { $0.id == c.id }; savePortals()
-        for p in projects where p.portalId == c.id { update(p.id, touch: false) { $0.portalId = nil; $0.remoteId = nil; $0.rev = 0; $0.needsSync = false; $0.needsDelivery = false } }
+for p in projects where p.portalId == c.id { update(p.id, touch: false) { $0.portalId = nil; $0.remoteId = nil; $0.needsUpload = !$0.rooms.isEmpty } }
     }
     func open(_ url: URL) {
         switch DeepLink(url) {
@@ -89,52 +100,53 @@ enum Keychain {
         if let p = projects.first(where: { $0.portalId == c.id && $0.remoteId == remote }) { path = [p.id]; return true }
         guard let api = client(c.id) else { message = "Mangler nøkkel for \(c.name). Koble til på nytt."; return false }
         do {
-            let (r, plan) = try await api.project(remote)
-            var p = Project(); p.address = r.address ?? ""; p.postcode = r.postcode ?? ""; p.city = r.city ?? ""; p.unit = r.unit ?? ""; p.firstFloor = r.first_floor ?? "1.etasje"
-            p.styleId = r.style; p.portalId = c.id; p.remoteId = r.id; p.rev = r.rev; p.status = Project.Status(rawValue: r.status ?? "") ?? .new
-            if let plan { try files.savePlan(plan, p.id); p.hasPlan = true }
-            await fetchStyles(api)
-            projects.insert(p, at: 0); persist(p); path = [p.id]; return true
+            let r = try await api.project(remote)
+            // Another screen may have added it while we waited.
+            if let p = projects.first(where: { $0.portalId == c.id && $0.remoteId == remote }) { path = [p.id]; return true }
+            let p = Self.local(r, c.id); projects.insert(p, at: 0); persist(p); path = [p.id]; return true
         } catch { if !quiet { message = error.localizedDescription }; return false }
     }
-    /// Adds the portal's styles without touching ones edited here.
-    private func fetchStyles(_ api: PortalClient) async {
-        guard let d = try? await api.styles(), let remote = (try? JSONSerialization.jsonObject(with: d)) as? [[String: Any]], var own = (try? JSONSerialization.jsonObject(with: files.styles())) as? [[String: Any]] else { return }
-        let ids = Set(own.compactMap { $0["id"] as? String })
-        own += remote.filter { !ids.contains($0["id"] as? String ?? "") }
-        if let out = try? JSONSerialization.data(withJSONObject: own) { try? files.saveStyles(out) }
+    private static func local(_ r: PortalClient.RemoteProject, _ portal: UUID) -> Project {
+        var p = Project(); p.address = r.address ?? ""; p.postcode = r.postcode ?? ""; p.city = r.city ?? ""; p.unit = r.unit ?? ""; p.firstFloor = r.first_floor ?? "1.etasje"
+        p.portalId = portal; p.remoteId = r.id; p.status = Project.Status(rawValue: r.status ?? "") ?? .new
+        return p
     }
-    func syncAll() async { for p in projects where p.needsSync || p.needsDelivery { await sync(p.id) } }
-
-    /// Sends the newest drawing, then any files waiting for delivery. Safe to repeat.
-    func sync(_ id: UUID, overwrite: Bool = false) async {
+    /// Sends what is waiting, then fetches status and new assignments.
+    func refresh() async {
+        for p in projects where p.needsUpload && p.portalId != nil && p.sentAt != nil { await sync(p.id) }
+        for c in portals {
+            guard let api = client(c.id), let remote = try? await api.projects() else { continue }
+            for r in remote {
+                if let p = projects.first(where: { $0.remoteId == r.id || (r.ref == $0.id.uuidString && $0.portalId == c.id) }) {
+                    let s = Project.Status(rawValue: r.status ?? "") ?? .new
+                    if p.status != s || p.remoteId == nil { update(p.id, touch: false) { $0.status = s; $0.remoteId = r.id } }
+                } else if r.status == "new" { let p = Self.local(r, c.id); projects.append(p); persist(p) }
+            }
+        }
+    }
+    /// Sends the address, the scan and a few photos per room. Safe to repeat after a lost connection.
+    func sync(_ id: UUID) async {
         guard let start = project(id), let api = client(start.portalId), !syncing.contains(id) else { return }
         syncing.insert(id); defer { syncing.remove(id) }
         do {
-            if start.remoteId == nil { let r = try await api.save(start); update(id, touch: false) { $0.remoteId = r.id; $0.rev = r.rev } }
-            guard var p = project(id), let rid = p.remoteId else { return }
-            if p.needsSync, let plan = files.plan(id) {
-                if overwrite { let r = try await api.project(rid).0; update(id, touch: false) { $0.rev = r.rev }; p.rev = r.rev }
-                let rev = try await api.savePlan(rid, plan: plan, rev: p.rev, style: p.styleId), same = files.plan(id) == plan
-                update(id, touch: false) { $0.rev = rev; $0.needsSync = !same }
-                try await sendStyle(p.styleId, api)
-            }
-            if p.needsDelivery {
-                for f in files.exports(id) { try await api.upload(rid, name: f.lastPathComponent, data: Data(contentsOf: f)) }
-                let r = try await api.deliver(rid)
-                update(id, touch: false) { $0.needsDelivery = false; $0.status = .delivered }
-                message = r.webhook.error == nil ? "Levert til portalen" : "Levert, men portalens mottak svarte ikke"
-            }
-        } catch let e as PortalError where e.status == 409 { conflict = id }
-        catch { if project(id)?.needsDelivery == true { message = "Ikke sendt ennå: \(error.localizedDescription) Prøver igjen når appen åpnes." } }
+            let r = try await api.save(start); update(id, touch: false) { $0.remoteId = r.id }
+            guard start.needsUpload, let scan = files.scan(start) else { return }
+            update(id, touch: false) { $0.sentAt = $0.sentAt ?? Date() }
+            let done = try await api.sendScan(r.id, scan)
+            try await api.clearPhotos(r.id)
+            for room in start.rooms { for u in files.photos(id, room: room.id) { try await api.sendPhoto(r.id, room: room.id, name: u.lastPathComponent, data: Data(contentsOf: u)) } }
+            let same = project(id)?.rooms == start.rooms
+            update(id, touch: false) { $0.needsUpload = !same; $0.sentAt = Date(); $0.status = Project.Status(rawValue: done.status ?? "") ?? .scanned }
+            message = "Skannen er sendt. Plantegningen redigeres i nettportalen."
+        } catch { message = "Ikke sendt: \(error.localizedDescription)" }
     }
-    @Published var conflict: UUID?
-    func takeRemote(_ id: UUID) async {
-        guard let p = project(id), let rid = p.remoteId, let api = client(p.portalId) else { return }
-        do { let (r, plan) = try await api.project(rid); if let plan { try files.savePlan(plan, id) }; update(id) { $0.rev = r.rev; $0.needsSync = false; $0.styleId = r.style ?? $0.styleId } } catch { message = error.localizedDescription }
-    }
-    private func sendStyle(_ id: String?, _ api: PortalClient) async throws {
-        guard let id, let all = (try? JSONSerialization.jsonObject(with: files.styles())) as? [[String: Any]], let s = all.first(where: { $0["id"] as? String == id }) else { return }
-        try await api.saveStyle(JSONSerialization.data(withJSONObject: s))
+    func isSending(_ id: UUID) -> Bool { syncing.contains(id) }
+    func fetchFinished(_ id: UUID) async {
+        guard let p = project(id), p.status == .delivered, let rid = p.remoteId, let api = client(p.portalId) else { return }
+        do {
+            var out: [(name: String, data: Data)] = []
+            for f in try await api.files(rid) { out.append((f.name, try await api.download(rid, file: f.id))) }
+            try files.saveFinished(out, id); objectWillChange.send()
+        } catch { message = error.localizedDescription }
     }
 }
