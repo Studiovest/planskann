@@ -40,7 +40,7 @@ function deliver(Store $db, array $org, array $p): void {
   out(['status' => 'delivered', 'webhook' => $hook]);
 }
 function send_file(array $f): void {
-  header('Content-Type: ' . $f['mime']); header('Content-Length: ' . $f['size']); header('Cache-Control: private, max-age=86400'); header("Content-Security-Policy: default-src 'none'; sandbox");
+  header('Content-Type: ' . $f['mime']); header('Content-Length: ' . $f['size']); header('Cache-Control: private, no-store'); header("Content-Security-Policy: default-src 'none'; sandbox");
   header('Content-Disposition: ' . ($f['kind'] === 'photo' ? 'inline' : 'attachment') . "; filename*=UTF-8''" . rawurlencode(str_replace('/', '-', $f['name']))); readfile(Store::path($f['id'])); exit;
 }
 
