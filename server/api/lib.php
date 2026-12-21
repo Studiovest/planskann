@@ -31,7 +31,7 @@ function cut(mixed $s, int $n): string { return mb_substr(is_scalar($s) ? (strin
 function data_dir(): string {
   $d = rtrim((string)cfg('DATA_DIR', __DIR__ . '/data'), '/');
   if (!is_dir("$d/files") && !mkdir("$d/files", 0700, true) && !is_dir("$d/files")) throw new RuntimeException('Kan ikke lage datamappen');
-  if (!is_file("$d/.htaccess")) @copy(__DIR__ . '/data.htaccess', "$d/.htaccess");
+  if (!is_file("$d/.htaccess")) file_put_contents("$d/.htaccess", "Require all denied\n");
   return $d;
 }
 function is_private_ip(string $a): bool {
