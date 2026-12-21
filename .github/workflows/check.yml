@@ -16,3 +16,15 @@ jobs:
       - run: brew install xcodegen && cd ios && xcodegen generate
       - run: cd ios && xcodebuild -project Planskann.xcodeproj -scheme Planskann -sdk iphoneos -destination 'generic/platform=iOS' CODE_SIGNING_ALLOWED=NO build | tail -80; exit ${PIPESTATUS[0]}
         shell: bash
+      - name: Run the app in a simulator
+        shell: bash
+        run: |
+          cd ios
+          ID=$(xcrun simctl list devices available -j | python3 -c "import json,sys;d=json.load(sys.stdin)['devices'];print([x['udid'] for k in sorted(d) if 'iOS' in k for x in d[k] if 'iPhone' in x['name'] and 'Pro' in x['name']][-1])")
+          xcodebuild test -project Planskann.xcodeproj -scheme Planskann -destination "id=$ID" -resultBundlePath /tmp/r.xcresult CODE_SIGNING_ALLOWED=NO > /tmp/t.log 2>&1; S=$?
+          grep -E "error:|Test Case|\*\*" /tmp/t.log | tail -40
+          xcrun xcresulttool export attachments --path /tmp/r.xcresult --output-path /tmp/shots || true
+          exit $S
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: shots, path: /tmp/shots, if-no-files-found: ignore }

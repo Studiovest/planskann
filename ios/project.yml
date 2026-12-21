@@ -22,3 +22,13 @@ targets:
         NSCameraUsageDescription: Kameraet brukes til å skanne rommene og lage plantegningen.
         NSLocationWhenInUseUsageDescription: Posisjonen brukes bare til å finne adressen til boligen.
         CFBundleURLTypes: [{ CFBundleURLName: no.studiovest.planskann, CFBundleURLSchemes: [planskann] }]
+  PlanskannUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources: [UITests]
+    dependencies: [{ target: Planskann }]
+    settings: { base: { GENERATE_INFOPLIST_FILE: YES, PRODUCT_BUNDLE_IDENTIFIER: no.studiovest.planskann.uitests } }
+schemes:
+  Planskann:
+    build: { targets: { Planskann: all, PlanskannUITests: [test] } }
+    test: { targets: [PlanskannUITests] }
