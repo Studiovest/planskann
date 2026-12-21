@@ -26,11 +26,12 @@ const drawing = async (p, floor) => { const plan = p.plan || await planOf(p), s 
 /** Fills in the previews on the page as they scroll into view. */
 function hydrate() { const io = new IntersectionObserver(es => es.forEach(e => { if (!e.isIntersecting) return; io.unobserve(e.target); const p = list.find(x => x.id === e.target.dataset.pv); if (p) drawing(p, 0).then(u => { e.target.src = u; }).catch(() => { e.target.replaceWith('Forhåndsvisning mangler'); }); }), { rootMargin: '300px' }); document.querySelectorAll('img[data-pv]').forEach(i => io.observe(i)); }
 /** New scans are turned into drawings here, in the browser. Returns true if anything changed. */
-const failed = new Set(); let drawBusy = false;
-async function drawScans(l) {
-  if (drawBusy) return false; drawBusy = true; let n = 0;
-  try { for (const p of l.filter(x => x.needs_draw && !failed.has(x.id + x.scan_at)).slice(0, 20)) { try { await drawOne(p.id); n++; } catch (e) { console.error(e); if (!e.status) failed.add(p.id + p.scan_at); } } } finally { drawBusy = false; } return n > 0;
-}
+const failed = new Set(); let drawJob = null;
+const drawScans = l => (drawJob ||= (async () => { // pages opened meanwhile wait for the same job
+  let n = 0;
+  for (const p of l.filter(x => x.needs_draw && !failed.has(x.id + x.scan_at)).slice(0, 20)) { try { await drawOne(p.id); n++; } catch (e) { console.error(e); if (!e.status) failed.add(p.id + p.scan_at); } }
+  return n > 0;
+})().finally(() => { drawJob = null; }));
 async function drawOne(id) { const p = await api(`projects/${id}?scan=1`); if (!p.needs_draw) return p; const plan = E.importScan(p.scan); if (!plan.floors.some(f => f.rooms.length)) throw new Error('Skannen har ingen brukbare rom'); return { ...p, ...(await api(`projects/${id}/drawing`, { method: 'PUT', json: { plan, scan_at: p.scan_at } })) }; }
 const fileURL = (p, f, kind = 'files') => (DEMO ? f.url : `/api/v1/projects/${p.id}/${kind}/${f.id}`);
 let tt; const toast = m => { const t = $('#toast'); t.textContent = m; t.classList.add('on'); clearTimeout(tt); tt = setTimeout(() => t.classList.remove('on'), 4200); };
