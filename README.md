@@ -16,6 +16,18 @@ Each scan is turned into a drawing the first time the web app sees it. You corre
 | `server/` | API, logins, storage and signed webhooks |
 | `docs/PORTAL-API.md` | API for other portals |
 
+## How a floor plan is made
+
+1. A project is created in the web app, in a client portal through the API, or on the phone.
+2. The iPhone scans room by room with LiDAR and takes about one photo per second, with where the camera stood and which way it looked.
+3. The phone sends the scan and photos, makes the drawing itself with the same engine as the web app, and sends it.
+4. Claude checks the drawing room by room against the photos: adds showers, worktops, heat pumps and other fixed interior the scanner cannot see, corrects room types and notes what looks wrong. Then Claude reviews the whole drawing.
+5. A person goes through Claude's list in the editor, fixes what is needed and delivers. Files are made in the formats ordered (JPG, PNG, PDF, SVG), and a link lets the end customer download them.
+
+Claude needs a key from console.anthropic.com, entered under Innstillinger. Claude works while the app or the web app is open. To keep going otherwise, put the address shown under Innstillinger → Claude in the repository secret `PLANSKANN_TICK`; `.github/workflows/tick.yml` then calls it every ten minutes.
+
+See `docs/PORTAL-API.md` for connecting another portal.
+
 ## Run locally
 
 Node 22 to build, PHP 8.0 or newer to serve.

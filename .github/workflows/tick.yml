@@ -1,0 +1,14 @@
+# Keeps Claude's checks going when no phone or browser has Planskann open.
+# Does nothing until the repository secret PLANSKANN_TICK holds the address under Innstillinger → Claude.
+name: Claude-sjekk
+on:
+  schedule: [{ cron: '*/10 * * * *' }]
+  workflow_dispatch:
+jobs:
+  tick:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Let Claude work for a while
+        env: { TICK: '${{ secrets.PLANSKANN_TICK }}' }
+        run: if [ -n "$TICK" ]; then curl -fsS --max-time 120 "$TICK"; else echo "PLANSKANN_TICK is not set"; fi
