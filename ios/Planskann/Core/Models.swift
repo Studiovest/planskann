@@ -2,7 +2,7 @@ import Foundation
 
 /// One home. Scanned here, drawn and edited in the web app.
 struct Project: Codable, Identifiable, Hashable {
-    enum Status: String, Codable { case new, scanned, draft, delivered }
+    enum Status: String, Codable { case new, scanned, processing, review, draft, delivered }
     var id = UUID()
     var address = ""
     var postcode = ""
@@ -18,6 +18,9 @@ struct Project: Codable, Identifiable, Hashable {
     /// The scan on the phone is newer than the one that was sent.
     var needsUpload = false
     var sentAt: Date?
+    /// Claude's checks in the portal: rooms left and in total, while they run.
+    var aiLeft: Int?
+    var aiTotal: Int?
     var rooms: [ScannedRoom] = []
 
     var title: String { address.isEmpty ? "Uten adresse" : unit.isEmpty ? address : "\(address), \(unit)" }
@@ -27,11 +30,18 @@ struct Project: Codable, Identifiable, Hashable {
         switch status {
         case .delivered: return .delivered
         case .draft: return .editing
-        case .scanned: return .sent
+        case .review: return .review
+        case .scanned, .processing: return .processing
         case .new: return rooms.isEmpty ? .waiting : .notSent
         }
     }
-    enum Stage: String { case waiting = "Venter på skann", notSent = "Ikke sendt", sent = "Sendt inn", editing = "Under arbeid", delivered = "Levert" }
+    enum Stage: String { case waiting = "Skal skannes", notSent = "Ikke sendt", processing = "Behandles", review = "Til kontroll", editing = "Under arbeid", delivered = "Levert" }
+    /// What Claude is doing now, in words for the person holding the phone.
+    var aiText: String? {
+        guard status == .processing else { return nil }
+        guard let t = aiTotal, t > 0, let l = aiLeft else { return "Claude sjekker tegningen …" }
+        return l == 0 ? "Claude går gjennom hele tegningen …" : "Claude sjekker rom \(t - l + 1) av \(t) …"
+    }
 }
 
 struct ScannedRoom: Codable, Identifiable, Hashable {
@@ -67,6 +77,15 @@ struct ScanDocument: Codable {
         /// Height of the object's centre above the floor.
         var elev: Double?
     }
+    /// Where the phone stood and which way it looked when a photo was taken. Lets Claude tell which wall a photo shows.
+    struct Photo: Codable, Equatable {
+        var name: String
+        var x: Double, y: Double
+        /// Direction the camera looked, in radians, in the same plane as x and y.
+        var heading: Double
+        /// Width of the view, in radians.
+        var hfov: Double
+    }
     struct Room: Codable {
         var id: String
         var session: String
@@ -74,6 +93,7 @@ struct ScanDocument: Codable {
         var label: String?
         var polygon: [[Double]]?
         var walls: [Item] = [], doors: [Item] = [], windows: [Item] = [], openings: [Item] = [], objects: [Item] = []
+        var photos: [Photo]?
     }
     struct Floor: Codable {
         var index: Int

@@ -25,6 +25,9 @@ enum Keychain {
     @Published var busy = false
     let files: ProjectFiles
     @Published private var syncing = Set<UUID>()
+    /// Photos sent and in total, while a scan is being sent.
+    @Published var sending: [UUID: (done: Int, total: Int)] = [:]
+    private var following = Set<UUID>()
 
     init() {
         let dir = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
@@ -46,7 +49,9 @@ enum Keychain {
         }
         var b = Project(); b.address = "Fjordgata 4"; b.postcode = "5411"; b.city = "Stord"; b.status = .delivered
         var c = Project(); c.address = "Prøvebakken 7"; c.postcode = "5455"; c.city = "Halsnøy Kloster"
-        [a, b, c].forEach { try? f.save($0) }
+        var d = Project(); d.address = "Sjøkanten 3"; d.postcode = "5450"; d.city = "Sunde"; d.status = .processing; d.sentAt = Date(); d.aiTotal = 9; d.aiLeft = 4
+        let r = ScannedRoom(name: "Stue", floor: "1.etasje"); d.rooms = [r]
+        [a, b, c, d].forEach { try? f.save($0) }
     }
     #endif
     func project(_ id: UUID) -> Project? { projects.first { $0.id == id } }
@@ -111,6 +116,20 @@ for p in projects where p.portalId == c.id { update(p.id, touch: false) { $0.por
         p.portalId = portal; p.remoteId = r.id; p.status = Project.Status(rawValue: r.status ?? "") ?? .new
         return p
     }
+    /// Keeps Claude's checks going while the app is open, and shows how far they have come.
+    func follow(_ id: UUID) async {
+        guard !following.contains(id), let p = project(id), let rid = p.remoteId, let api = client(p.portalId) else { return }
+        following.insert(id); defer { following.remove(id) }
+        while UIApplication.shared.applicationState != .background {
+            guard let r = try? await api.runAi(rid) else { return }
+            update(id, touch: false) { $0.status = Project.Status(rawValue: r.status) ?? $0.status; $0.aiLeft = r.left; $0.aiTotal = r.total }
+            guard ["rooms", "review"].contains(r.ai_state) else {
+                if r.status == "review" { message = "Claude er ferdig. Tegningen ligger til kontroll i nettportalen." }
+                return
+            }
+            if let n = r.next { try? await Task.sleep(for: .seconds(max(2, n - Date().timeIntervalSince1970))) }
+        }
+    }
     /// Sends what is waiting, then fetches status and new assignments.
     func refresh() async {
         for p in projects where p.needsUpload && p.portalId != nil && p.sentAt != nil { await sync(p.id) }
@@ -120,6 +139,7 @@ for p in projects where p.portalId == c.id { update(p.id, touch: false) { $0.por
                 if let p = projects.first(where: { $0.remoteId == r.id || (r.ref == $0.id.uuidString && $0.portalId == c.id) }) {
                     let s = Project.Status(rawValue: r.status ?? "") ?? .new
                     if p.status != s || p.remoteId == nil { update(p.id, touch: false) { $0.status = s; $0.remoteId = r.id } }
+                    if ["rooms", "review"].contains(r.ai_state ?? "") { let id = p.id; Task { await follow(id) } }
                 } else if r.status == "new" { let p = Self.local(r, c.id); projects.append(p); persist(p) }
             }
         }
@@ -134,10 +154,20 @@ for p in projects where p.portalId == c.id { update(p.id, touch: false) { $0.por
             update(id, touch: false) { $0.sentAt = $0.sentAt ?? Date() }
             let done = try await api.sendScan(r.id, scan)
             try await api.clearPhotos(r.id)
-            for room in start.rooms { for u in files.photos(id, room: room.id) { try await api.sendPhoto(r.id, room: room.id, name: u.lastPathComponent, data: Data(contentsOf: u)) } }
+            // Photos first: Claude starts as soon as the drawing arrives, and looks at them.
+            let photos = start.rooms.flatMap { room in files.photos(id, room: room.id).map { (room.id, $0) } }
+            sending[id] = (0, photos.count); defer { sending[id] = nil }
+            for (n, (room, u)) in photos.enumerated() { try await api.sendPhoto(r.id, room: room, name: u.lastPathComponent, data: Data(contentsOf: u)); sending[id] = (n + 1, photos.count) }
+            var status = done.status ?? "scanned"
+            // The phone makes the drawing itself. If that fails, the web app makes it the next time it is opened.
+            if done.needs_draw == 1, let at = done.scan_at, let data = try? JSONEncoder().encode(scan) {
+                if let plan = try? await Task.detached(priority: .userInitiated, operation: { try PlanEngine.draw(data) }).value,
+                   let drawn = try? await api.sendDrawing(r.id, plan: plan, scanAt: at) { status = drawn.status ?? status }
+            }
             let same = project(id)?.rooms == start.rooms
-            update(id, touch: false) { $0.needsUpload = !same; $0.sentAt = Date(); $0.status = Project.Status(rawValue: done.status ?? "") ?? .scanned }
-            message = "Skannen er sendt. Plantegningen redigeres i nettportalen."
+            update(id, touch: false) { $0.needsUpload = !same; $0.sentAt = Date(); $0.status = Project.Status(rawValue: status) ?? .scanned; $0.aiLeft = nil; $0.aiTotal = nil }
+            message = status == "processing" ? "Skannen er sendt. Claude sjekker tegningen nå." : "Skannen er sendt. Tegningen ligger klar i nettportalen."
+            if status == "processing" { Task { await follow(id) } }
         } catch { message = "Ikke sendt: \(error.localizedDescription)" }
     }
     func isSending(_ id: UUID) -> Bool { syncing.contains(id) }

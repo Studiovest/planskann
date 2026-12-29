@@ -14,7 +14,10 @@ struct PortalClient {
     struct RemoteProject: Codable, Identifiable, Hashable {
         var id: String
         var ref: String?, address: String?, postcode: String?, city: String?, unit: String?, first_floor: String?, status: String?
+        var scan_at: String?, needs_draw: Int?, ai_state: String?
     }
+    /// Where Claude's checks stand. Call again while ai_state is rooms or review.
+    struct AiProgress: Codable { var status: String; var ai_state: String; var total: Int?; var left: Int?; var error: String?; var next: Double? }
     struct Me: Codable { var organisation: String }
     struct Paired: Codable { var key: String; var organisation: String }
     struct RemoteFile: Codable, Hashable { var id: String; var name: String; var mime: String; var size: Int }
@@ -58,6 +61,12 @@ struct PortalClient {
     func sendScan(_ id: String, _ scan: ScanDocument) async throws -> RemoteProject {
         try JSONDecoder().decode(RemoteProject.self, from: await send("PUT", url(["projects", id, "scan"]), body: JSONEncoder().encode(["scan": scan]), timeout: 120))
     }
+    /// The drawing made on the phone from the scan just sent. Ignored by the portal if a newer scan or an edit came first.
+    func sendDrawing(_ id: String, plan: Data, scanAt: String) async throws -> RemoteProject {
+        let body = Data("{\"scan_at\":".utf8) + (try JSONEncoder().encode(scanAt)) + Data(",\"plan\":".utf8) + plan + Data("}".utf8)
+        return try JSONDecoder().decode(RemoteProject.self, from: await send("PUT", url(["projects", id, "drawing"]), body: body, timeout: 120))
+    }
+    func runAi(_ id: String) async throws -> AiProgress { try JSONDecoder().decode(AiProgress.self, from: await send("POST", url(["projects", id, "ai"]), body: Data("{}".utf8), timeout: 120)) }
     func clearPhotos(_ id: String) async throws { _ = try await send("DELETE", url(["projects", id, "photos"])) }
     func sendPhoto(_ id: String, room: UUID, name: String, data: Data) async throws {
         _ = try await send("PUT", url(["projects", id, "photos", room.uuidString, name]), body: data, type: "image/jpeg", timeout: 120)

@@ -17,6 +17,9 @@ final class FlowTests: XCTestCase {
         app.swipeUp(); tap(app.buttons["Opprett"]); XCTAssertTrue(app.staticTexts["Testbakken 3"].waitForExistence(timeout: 10)); shot(app, "4-ny-opprettet")
         app.terminate(); app.launch(); XCTAssertTrue(app.staticTexts["Testbakken 3"].waitForExistence(timeout: 20))
     }
+    func testClaudeProgress() {
+        let app = start(); tap(app.staticTexts["Sjøkanten 3"]); XCTAssertTrue(app.staticTexts["Claude sjekker rom 6 av 9 …"].waitForExistence(timeout: 10)); XCTAssertTrue(app.staticTexts["Status"].exists); shot(app, "7-claude-sjekker")
+    }
     func testConnectAndSettings() {
         let app = start(); tap(app.buttons["Koble til"]); XCTAssertTrue(app.buttons["Skann QR-koden"].waitForExistence(timeout: 10)); shot(app, "5-koble-til"); tap(app.buttons["Avbryt"])
         tap(app.buttons["Innstillinger"]); XCTAssertTrue(app.staticTexts["Bilder fra skanning"].waitForExistence(timeout: 10)); shot(app, "6-innstillinger")

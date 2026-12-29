@@ -21,7 +21,8 @@ struct HistoryScreen: View {
                     if app.portals.isEmpty { connect }
                     section("Skal skannes", group([.waiting]))
                     section("Ikke sendt", group([.notSent]))
-                    section("Sendt inn", group([.sent, .editing]))
+                    section("Behandles", group([.processing]))
+                    section("Til kontroll", group([.review, .editing]))
                     section("Levert", group([.delivered]))
                 }
                 .listStyle(.plain).scrollContentBackground(.hidden).refreshable { await app.refresh() }
@@ -136,6 +137,8 @@ struct ProjectScreen: View {
     @State private var renaming: ScannedRoom?
     @State private var name = ""
     @State private var file: URL?
+    @State private var tips = false
+    @AppStorage("seenTips") private var seenTips = false
 
     var body: some View {
         if let p = app.project(id) {
@@ -143,6 +146,7 @@ struct ProjectScreen: View {
                 VStack(alignment: .leading, spacing: 18) {
                     VStack(alignment: .leading, spacing: 8) { Text(p.title).font(.display(34)).fixedSize(horizontal: false, vertical: true); if !p.place.isEmpty { Text(p.place).foregroundStyle(Color.dimmed) }; StageChip(stage: p.stage) }
                     actions(p)
+                    if p.sentAt != nil || p.status != .new { StatusPanel(project: p, sending: app.sending[id]) }
                     let done = app.files.finished(id)
                     if p.status == .delivered {
                         VStack(alignment: .leading, spacing: 12) {
@@ -156,6 +160,8 @@ struct ProjectScreen: View {
             }
             .screen().navigationBarTitleDisplayMode(.inline)
             .fullScreenCover(isPresented: $scanning) { ScanScreen(id: id) }
+            .sheet(isPresented: $tips) { TipsScreen { seenTips = true; tips = false; scanning = true } }
+            .task(id: p.status) { if p.status == .processing { await app.follow(id) } }
             .sheet(isPresented: $connecting) { ConnectScreen() }
             .alert("Nytt navn", isPresented: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } })) { TextField("Navn", text: $name); Button("Lagre") { if let r = renaming, !name.isEmpty { app.renameRoom(r.id, name, in: id) } }; Button("Avbryt", role: .cancel) {} }
             .task { if p.status == .delivered && app.files.finished(id).isEmpty { await app.fetchFinished(id) } }
@@ -164,11 +170,11 @@ struct ProjectScreen: View {
     @ViewBuilder private func actions(_ p: Project) -> some View {
         VStack(spacing: 10) {
             if p.needsUpload || (p.status == .new && !p.rooms.isEmpty) {
-                if p.portalId != nil { Button { Task { await app.sync(id) } } label: { if app.isSending(id) { HStack(spacing: 10) { ProgressView(); Text("Sender …") } } else { Text(p.sentAt == nil ? "Send inn skannen" : "Send inn på nytt") } }.buttonStyle(MainButton()).disabled(app.isSending(id)) }
+                if p.portalId != nil { Button { Task { await app.sync(id) } } label: { if app.isSending(id) { HStack(spacing: 10) { ProgressView(); Text(app.sending[id].map { $0.total > 0 ? "Sender bilder \($0.done) av \($0.total) …" : "Sender …" } ?? "Sender …") } } else { Text(p.sentAt == nil ? "Send inn skannen" : "Send inn på nytt") } }.buttonStyle(MainButton()).disabled(app.isSending(id)) }
                 else if app.portals.isEmpty { Button("Koble til og send inn") { connecting = true }.buttonStyle(MainButton()) }
                 else { ForEach(app.portals) { c in Button("Send til \(c.name)") { app.update(id) { $0.portalId = c.id; $0.needsUpload = true }; Task { await app.sync(id) } }.buttonStyle(MainButton()) } }
             }
-            if RoomCaptureSession.isSupported { Button(p.rooms.isEmpty ? "Skann boligen" : "Skann flere rom") { scanning = true }.buttonStyle(MainButton(kind: p.rooms.isEmpty ? .sand : .line)).disabled(app.isSending(id)) }
+            if RoomCaptureSession.isSupported { Button(p.rooms.isEmpty ? "Skann boligen" : "Skann flere rom") { if seenTips { scanning = true } else { tips = true } }.buttonStyle(MainButton(kind: p.rooms.isEmpty ? .sand : .line)).disabled(app.isSending(id)) }
             else { Text("Denne telefonen har ikke LiDAR og kan ikke skanne.").foregroundStyle(Color.dimmed).frame(maxWidth: .infinity, alignment: .leading) }
             if p.portalId == nil && !p.rooms.isEmpty { if let u = file { ShareLink("Del skannfilen", item: u).font(.strong()).foregroundStyle(Color.brown).padding(.top, 4) } else { Color.clear.frame(height: 0).onAppear { file = try? app.files.scanFile(p) } } }
         }
@@ -184,6 +190,56 @@ struct ProjectScreen: View {
                 }
             }
         }.panel()
+    }
+}
+
+/// Where the home is in the work: scanned, sent, checked by Claude, ready for the final check, delivered.
+struct StatusPanel: View {
+    struct Step: Identifiable { var id: String; var done: Bool; var now: Bool }
+    let project: Project
+    let sending: (done: Int, total: Int)?
+    private var steps: [Step] {
+        let s = project.status, sent = project.sentAt != nil || s != .new, checked = [.review, .draft, .delivered].contains(s)
+        return [Step(id: "Skannet", done: !project.rooms.isEmpty || s != .new, now: false), Step(id: "Sendt inn", done: sent && sending == nil, now: sending != nil),
+                Step(id: "Claude sjekker", done: checked, now: s == .processing || s == .scanned), Step(id: "Til kontroll", done: s == .delivered, now: [.review, .draft].contains(s)), Step(id: "Levert", done: s == .delivered, now: false)]
+    }
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Status").font(.display(23))
+            ForEach(steps) { st in
+                HStack(spacing: 12) {
+                    Circle().fill(st.done ? Color.leaf : st.now ? Color.sand : Color.clear).overlay(Circle().stroke(st.done ? Color.leaf : st.now ? Color.sand : Color.dimmed.opacity(0.5), lineWidth: 2)).frame(width: 14, height: 14)
+                    Text(st.id).font(st.now ? Font.strong() : Font.text()).foregroundStyle(st.done || st.now ? Color.night : Color.dimmed)
+                    if st.now { Spacer(); ProgressView() }
+                }.accessibilityElement(children: .combine).accessibilityValue(st.done ? "Ferdig" : st.now ? "Pågår" : "")
+            }
+            if let t = project.aiText { Text(t).font(.text(15, relativeTo: .subheadline)).foregroundStyle(Color.dimmed) }
+            if project.status == .review || project.status == .draft { Text("Tegningen kontrolleres og leveres i nettportalen.").font(.text(15, relativeTo: .subheadline)).foregroundStyle(Color.dimmed) }
+        }.panel()
+    }
+}
+
+/// Shown before the first scan: how to scan so the drawing and Claude's checks come out well.
+struct TipsScreen: View {
+    let start: () -> Void
+    @Environment(\.dismiss) private var dismiss
+    private let tips: [(String, String)] = [
+        ("lightbulb", "Slå på lysene og åpne dørene mellom rommene."),
+        ("figure.walk", "Skann ett rom om gangen. Start ved døren og gå rolig langs veggene."),
+        ("iphone", "Hold telefonen i brysthøyde og pek den litt ned, så den ser både gulv og vegger."),
+        ("camera", "Appen tar bilder underveis. Claude bruker dem til å legge inn dusj, kjøkkenbenk og annet skanneren ikke finner."),
+        ("checkmark.seal", "Etter innsending sjekker Claude tegningen. Du gjør siste kontroll i nettportalen."),
+    ]
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 20) {
+                    Text("Slik skanner du").font(.display(34))
+                    ForEach(tips, id: \.1) { t in HStack(alignment: .top, spacing: 14) { Image(systemName: t.0).font(.system(size: 22)).foregroundStyle(Color.brown).frame(width: 30); Text(t.1).fixedSize(horizontal: false, vertical: true) } }
+                    Button("Start skanningen", action: start).buttonStyle(MainButton()).padding(.top, 8)
+                }.padding(20)
+            }.screen().toolbar { ToolbarItem(placement: .cancellationAction) { Button("Avbryt") { dismiss() } } }
+        }.tint(.brown)
     }
 }
 

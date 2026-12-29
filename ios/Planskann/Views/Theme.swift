@@ -45,6 +45,6 @@ struct StageChip: View {
     var body: some View {
         let c: Color = stage == .delivered ? .leaf : stage == .waiting ? .dimmed : .brown
         Text(stage.rawValue).font(.strong(13, relativeTo: .caption)).foregroundStyle(c).padding(.horizontal, 10).padding(.vertical, 4)
-            .background(stage == .sent || stage == .notSent ? Color.sand.opacity(0.28) : c.opacity(0.14), in: Capsule())
+            .background(stage == .processing || stage == .notSent ? Color.sand.opacity(0.28) : c.opacity(0.14), in: Capsule())
     }
 }

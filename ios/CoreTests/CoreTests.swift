@@ -29,7 +29,7 @@ final class CoreTests: XCTestCase {
     }
     func testStage() {
         var p = Project(); XCTAssertEqual(p.stage, .waiting); p.rooms = [.init(name: "Bod", floor: "Kjeller")]; XCTAssertEqual(p.stage, .notSent)
-        p.status = .scanned; XCTAssertEqual(p.stage, .sent); p.needsUpload = true; XCTAssertEqual(p.stage, .notSent); p.needsUpload = false; p.status = .delivered; XCTAssertEqual(p.stage, .delivered)
+        p.status = .scanned; XCTAssertEqual(p.stage, .processing); p.status = .review; XCTAssertEqual(p.stage, .review); p.status = .scanned; p.needsUpload = true; XCTAssertEqual(p.stage, .notSent); p.needsUpload = false; p.status = .delivered; XCTAssertEqual(p.stage, .delivered)
     }
     func testRecordingsExpire() throws {
         let f = try files(); var p = Project(); p.updated = Date(timeIntervalSinceNow: -40 * 86400); try f.save(p); let r = try f.folder(p.id, "recording")

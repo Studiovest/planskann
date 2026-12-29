@@ -38,7 +38,7 @@ final class ProjectFiles {
     }
     /// The current names and floors come from the project, so renaming a room is enough.
     func scan(_ p: Project) -> ScanDocument? {
-        let rooms = p.rooms.compactMap { r in room(r.id, project: p.id).map { x -> (floor: String, room: ScanDocument.Room) in var x = x; x.name = r.name; return (r.floor, x) } }
+        let rooms = p.rooms.compactMap { r in room(r.id, project: p.id).map { x -> (floor: String, room: ScanDocument.Room) in var x = x; x.name = r.name; let ph = photos(p.id, room: r.id).compactMap(photoInfo); x.photos = ph.isEmpty ? nil : ph; return (r.floor, x) } }
         return rooms.isEmpty ? nil : ScanDocument(rooms: rooms)
     }
 
@@ -61,11 +61,21 @@ final class ProjectFiles {
     }
     func recordingFolder(_ project: UUID, room: UUID) throws -> URL { try folder(project, "recording/\(room.uuidString)") }
     /// A handful of photos spread evenly over the room. Enough to check fixtures by, small enough to send.
-    func photos(_ project: UUID, room: UUID, max: Int = 8) -> [URL] {
+    func photos(_ project: UUID, room: UUID, max: Int = 10) -> [URL] {
         let dir = root.appendingPathComponent("projects/\(project.uuidString)/recording/\(room.uuidString)")
         let all = ((try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)) ?? []).filter { $0.pathExtension == "jpg" }.sorted { $0.lastPathComponent < $1.lastPathComponent }
         guard all.count > max else { return all }
         return (0..<max).map { all[$0 * (all.count - 1) / (max - 1)] }
+    }
+    /// Reads where a photo was taken from the file saved beside it. Photos aimed at the floor or ceiling are left out.
+    func photoInfo(_ jpg: URL) -> ScanDocument.Photo? {
+        guard let d = try? Data(contentsOf: jpg.deletingPathExtension().appendingPathExtension("json")),
+              let o = try? JSONSerialization.jsonObject(with: d) as? [String: Any], let pose = o["pose"] as? [[Double]], pose.count == 4, pose.allSatisfy({ $0.count >= 3 }) else { return nil }
+        // The camera looks along its own negative z axis. Seen from above, that is the third column turned round.
+        let fx = -pose[2][0], fz = -pose[2][2]
+        guard (fx * fx + fz * fz).squareRoot() > 0.5 else { return nil }
+        let fy = (o["fy"] as? Double) ?? 1400, cy = (o["cy"] as? Double) ?? 720
+        return ScanDocument.Photo(name: jpg.lastPathComponent, x: pose[3][0], y: pose[3][2], heading: atan2(fz, fx), hfov: 2 * atan(cy / fy))
     }
     static func safeName(_ s: String) -> String {
         let n = String(s.map { $0.isLetter || $0.isNumber || " .-_()".contains($0) ? $0 : "-" }).trimmingCharacters(in: CharacterSet(charactersIn: ". "))
