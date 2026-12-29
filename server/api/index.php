@@ -1,9 +1,10 @@
 <?php
 // The API, version 1. See docs/PORTAL-API.md.
 declare(strict_types=1);
-require __DIR__ . '/lib.php'; require __DIR__ . '/store.php';
+require __DIR__ . '/lib.php'; require __DIR__ . '/store.php'; require __DIR__ . '/ai.php';
 
-const MIMES = ['image/jpeg', 'application/pdf', 'image/svg+xml', 'application/json'];
+const MIMES = ['image/jpeg', 'image/png', 'application/pdf', 'image/svg+xml', 'application/json'];
+const FORMATS = ['jpg', 'png', 'pdf', 'svg'];
 
 function out(mixed $d, int $code = 200): void {
   http_response_code($code); header('Content-Type: application/json; charset=utf-8'); header('Cache-Control: no-store');
@@ -18,25 +19,26 @@ function upload(int $max): string {
   $tmp = tempnam(data_dir(), 'tmp-'); $o = fopen($tmp, 'wb'); $n = stream_copy_to_stream(fopen('php://input', 'rb'), $o, $max + 1); fclose($o);
   if ($n > $max) { unlink($tmp); throw new ApiError(413, 'For stor fil'); } return $tmp;
 }
-function json(mixed $v): string { return json_encode($v, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_PRESERVE_ZERO_FRACTION | JSON_THROW_ON_ERROR); }
-function https(): bool { return str_starts_with((string)cfg('BASE_URL', ''), 'https://') || ($_SERVER['HTTPS'] ?? '') === 'on' || ($_SERVER['HTTP_X_FORWARDED_PROTO'] ?? '') === 'https'; }
 function session_cookie(string $t): void { setcookie('ps', $t, ['expires' => $t === '' ? 1 : time() + 30 * 86400, 'path' => '/', 'secure' => https(), 'httponly' => true, 'samesite' => 'Strict']); }
-function numbers(array $p): array { foreach (['rev', 'scan_new', 'needs_draw', 'warnings', 'has_plan'] as $k) if (isset($p[$k])) $p[$k] = (int)$p[$k]; return $p; }
-function view(array $p, bool $scan = false): array {
+function numbers(array $p): array { $p['ai_state'] = (string)($p['ai_state'] ?? ''); foreach (['rev', 'scan_new', 'needs_draw', 'warnings', 'has_plan'] as $k) if (isset($p[$k])) $p[$k] = (int)$p[$k]; return $p; }
+function formats(?string $s, array $org): array { $l = array_values(array_intersect(explode(',', (string)($s ?: $org['formats'] ?: 'jpg')), FORMATS)); return $l ?: ['jpg']; }
+function view(array $p, array $org, bool $scan = false): array {
   $p['plan'] = $p['plan'] ? json_decode($p['plan']) : null; if ($scan && $p['needs_draw']) $p['scan'] = json_decode((string)$p['scan']); else unset($p['scan']);
-  unset($p['org'], $p['edited']); return numbers($p);
+  $i = json_decode((string)($p['ai'] ?? ''), true) ?: [];
+  $p['ai'] = ['notes' => $i['notes'] ?? [], 'issues' => $i['issues'] ?? [], 'summary' => $i['summary'] ?? null, 'error' => $i['error'] ?? null, 'stopped' => $i['stopped'] ?? null, 'total' => (int)($i['total'] ?? 0), 'left' => count($i['todo'] ?? []), 'usage' => $i['usage'] ?? null, 'finished' => $i['finished'] ?? null, 'model' => $i['model'] ?? null];
+  $p['formats'] = formats($p['formats'], $org); $p['scan_link'] = scan_link($p['id']); $p['share'] = $p['share'] ? base_url() . '/#/levering/' . $p['share'] : null;
+  unset($p['org'], $p['edited'], $p['ai_lock']); return numbers($p);
 }
+function tick_key(Store $db): string { $k = $db->one("SELECT v FROM ps_meta WHERE k='tick'")['v'] ?? null; if (!$k) { $k = token(18); try { $db->run("INSERT INTO ps_meta VALUES('tick',?)", $k); } catch (PDOException) { $k = $db->one("SELECT v FROM ps_meta WHERE k='tick'")['v']; } } return $k; }
+function long_run(): float { @set_time_limit(150); ignore_user_abort(true); return microtime(true) + (float)cfg('AI_SECONDS', 40); }
 function has_rooms(mixed $scan): bool { if (!is_array($scan->floors ?? null)) return false; foreach ($scan->floors as $f) if (is_array($f->rooms ?? null) && $f->rooms) return true; return false; }
 function check_plan(mixed $plan): string { if (!is_array($plan->floors ?? null)) throw new ApiError(400, 'Ugyldig plantegning'); return json($plan); }
 function warnings_in(mixed $plan): int { return is_array($plan->warnings ?? null) ? count($plan->warnings) : 0; }
 
 function deliver(Store $db, array $org, array $p): void {
   $files = $db->files($p['id'], 'export'); if (!$files) throw new ApiError(400, 'Ingen filer å levere');
-  $db->delivered($p['id']); $hook = ['sent' => false];
-  if ($org['webhook']) {
-    $base = rtrim((string)cfg('BASE_URL', ''), '/'); $body = json(['event' => 'floorplan.delivered', 'project' => ['id' => $p['id'], 'ref' => $p['ref'], 'address' => $p['address'], 'style' => $p['style'], 'rev' => (int)$p['rev']], 'files' => array_map(fn($f) => $f + ['url' => "$base/api/v1/projects/{$p['id']}/files/{$f['id']}"], $files)]);
-    $hook = public_post($org['webhook'], $body, ['Content-Type: application/json', 'X-Planskann-Signature: sha256=' . hash_hmac('sha256', $body, $org['secret'])]);
-  }
+  $db->delivered($p['id']); $base = base_url();
+  $hook = notify($org, $db->project($org['id'], $p['id']), 'floorplan.delivered', ['files' => array_map(fn($f) => $f + ['url' => "$base/api/v1/projects/{$p['id']}/files/{$f['id']}"], $files)], 10);
   out(['status' => 'delivered', 'webhook' => $hook]);
 }
 function send_file(array $f): void {
@@ -75,6 +77,14 @@ function route(): void {
     if (strlen($key) < ($saved ? 1 : 20) || $db->hasUsers() || !is_string($given) || !hash_equals($key, $given)) throw new ApiError(403, 'Oppsettet er allerede gjort, eller det du skrev er feil');
     $name = cut($i->name ?? '', 100); if ($name === '') throw new ApiError(400, 'Skriv navnet på firmaet'); out(['path' => first_company($db, $name)], 201);
   }
+  // Scheduled call that keeps Claude's checks going when no phone or browser is open.
+  if ($a === 'tick') { if (!hash_equals(tick_key($db), (string)($_GET['key'] ?? ''))) throw new ApiError(403, 'Avvist'); out(['worked' => ai_tick($db, long_run())]); }
+  // Delivery page for the end customer, opened from a link. Shows only the finished files.
+  if ($a === 'share' && $b !== '') {
+    $db->limit("share$ip", 300); $p = strlen($b) >= 20 ? $db->one('SELECT * FROM ps_projects WHERE share=?', $b) : null; if (!$p) throw new ApiError(404, 'Lenken virker ikke lenger');
+    if ($c === '') { $org = $db->org($p['org']); out(['organisation' => $org['name'], 'address' => $p['address'], 'unit' => $p['unit'], 'postcode' => $p['postcode'], 'city' => $p['city'], 'delivered' => $p['delivered'], 'files' => $db->files($p['id'], 'export')]); }
+    if ($c === 'files' && $d !== '') send_file($db->file($p['id'], 'export', $d));
+  }
   if ($a === 'pair' && $m === 'POST') { $db->limit("pair$ip", 30); $i = input(2000); $o = $db->useCode(strtoupper(cut($i->code ?? '', 40))); if (!$o) throw new ApiError(403, 'Koden er ugyldig eller utløpt'); out(['key' => $db->addKey($o, cut($i->device ?? '', 80) ?: 'iPhone', 'phone'), 'organisation' => $db->org($o)['name']]); }
   if ($a === 'login' && $m === 'POST') {
     $i = input(4000); $e = $email($i->email ?? ''); $db->limit("login$ip", 60); $db->limit("login$e", 10); $u = $db->userByEmail($e);
@@ -95,14 +105,28 @@ function route(): void {
   if (!$org) throw new ApiError(401, 'Logg inn på nytt'); $o = $org['id']; if ($user && $m !== 'GET' && empty($_SERVER['HTTP_X_PLANSKANN'])) throw new ApiError(403, 'Avvist');
 
   if ($a === 'logout' && $user) { $db->endSession($tok); session_cookie(''); ok(); }
-  if ($a === 'me') out(['organisation' => $org['name'], 'api' => 1, 'user' => $user ? ['id' => $user['id'], 'email' => $user['email'], 'name' => $user['name']] : null]);
+  $admin = !$user || $user['role'] === 'admin';
+  if ($a === 'me') out(['organisation' => $org['name'], 'api' => 1, 'ai' => ai_ready($org), 'formats' => formats(null, $org), 'user' => $user ? ['id' => $user['id'], 'email' => $user['email'], 'name' => $user['name'], 'role' => $user['role']] : null]);
   if ($a === 'pairing-code' && $m === 'POST') out(['code' => $db->addCode($o), 'minutes' => 15], 201);
   if ($a === 'settings') {
-    if (!$user) throw new ApiError(403, 'Bare for innloggede brukere');
-    if ($b === '' && $m === 'GET') out(['name' => $org['name'], 'webhook' => $org['webhook'], 'secret' => $org['secret'], 'users' => $db->users($o), 'keys' => $db->keys($o)]);
-    if ($b === '' && $m === 'PUT') { $i = input(4000); $w = trim((string)($i->webhook ?? '')); if ($w !== '' && (parse_url($w, PHP_URL_SCHEME) !== 'https' || !parse_url($w, PHP_URL_HOST) || strlen($w) > 300)) throw new ApiError(400, 'Adressen må starte med https://'); $db->run('UPDATE ps_orgs SET name=?, webhook=? WHERE id=?', cut($i->name ?? '', 100) ?: $org['name'], property_exists($i, 'webhook') ? ($w ?: null) : $org['webhook'], $o); ok(); }
+    if (!$user) throw new ApiError(403, 'Bare for innloggede brukere'); if (!$admin) throw new ApiError(403, 'Bare administratorer kan endre innstillingene');
+    if ($b === '' && $m === 'GET') {
+      $key = ai_open($org['ai_key']); $u = $db->usageSince($o, gmdate('Y-m-01\T00:00:00\Z'));
+      out(['name' => $org['name'], 'webhook' => $org['webhook'], 'secret' => $org['secret'], 'users' => $db->users($o), 'keys' => $db->keys($o), 'formats' => formats(null, $org), 'tick' => base_url() . '/api/v1/tick?key=' . tick_key($db),
+        'ai' => ['on' => (bool)(int)$org['ai_on'], 'model' => ai_model($org), 'models' => array_map(fn($m) => $m[0], AI_MODELS), 'key' => $key ? '…' . substr($key, -4) : null, 'month' => ['projects' => (int)$u['projects'], 'usd' => round((float)$u['usd'], 2)]]]);
+    }
+    if ($b === '' && $m === 'PUT') {
+      $i = input(4000); $w = trim((string)($i->webhook ?? '')); if ($w !== '' && (parse_url($w, PHP_URL_SCHEME) !== 'https' || !parse_url($w, PHP_URL_HOST) || strlen($w) > 300)) throw new ApiError(400, 'Adressen må starte med https://');
+      $f = property_exists($i, 'formats') ? implode(',', array_intersect(is_array($i->formats) ? $i->formats : explode(',', (string)$i->formats), FORMATS)) : $org['formats'];
+      $model = property_exists($i, 'ai_model') && isset(AI_MODELS[$i->ai_model]) ? $i->ai_model : $org['ai_model']; $on = property_exists($i, 'ai_on') ? (int)(bool)$i->ai_on : (int)$org['ai_on'];
+      if ($on && !ai_open($org['ai_key'])) throw new ApiError(400, 'Legg inn en nøkkel fra Anthropic først');
+      $db->run('UPDATE ps_orgs SET name=?, webhook=?, formats=?, ai_model=?, ai_on=? WHERE id=?', cut($i->name ?? '', 100) ?: $org['name'], property_exists($i, 'webhook') ? ($w ?: null) : $org['webhook'], $f ?: 'jpg', $model, $on, $o); ok();
+    }
+    if ($b === 'ai-key' && $m === 'PUT') { $k = trim((string)(input(2000)->key ?? '')); if (!preg_match('/^sk-ant-[A-Za-z0-9_-]{20,200}$/', $k)) throw new ApiError(400, 'Det ser ikke ut som en nøkkel fra Anthropic (den starter med sk-ant-)'); $db->run('UPDATE ps_orgs SET ai_key=?, ai_on=1 WHERE id=?', ai_seal($k), $o); ok(); }
+    if ($b === 'ai-key' && $m === 'DELETE') { $db->run('UPDATE ps_orgs SET ai_key=NULL, ai_on=0 WHERE id=?', $o); ok(); }
+    if ($b === 'users' && $m === 'PUT' && $c !== '') { $r = (string)(input(1000)->role ?? ''); if (!in_array($r, ['admin', 'member'], true)) throw new ApiError(400, 'Ukjent rolle'); if ($c === $user['id']) throw new ApiError(400, 'Du kan ikke endre din egen rolle'); $db->run('UPDATE ps_users SET role=? WHERE org=? AND id=?', $r, $o, $c); ok(); }
     if ($b === 'keys' && $m === 'POST') out(['key' => $db->addKey($o, cut(input(2000)->label ?? '', 80) ?: 'API')], 201); if ($b === 'keys' && $m === 'DELETE') { $db->run('DELETE FROM ps_keys WHERE org=? AND id=?', $o, $c); ok(); }
-    if ($b === 'invite' && $m === 'POST') { $e = $email(input(2000)->email ?? ''); if (!filter_var($e, FILTER_VALIDATE_EMAIL)) throw new ApiError(400, 'Skriv en gyldig e-postadresse'); if ($db->userByEmail($e)) throw new ApiError(409, 'Denne e-postadressen har allerede en bruker'); out(['path' => '/#/invitasjon/' . $db->invite($o, $e)], 201); }
+    if ($b === 'invite' && $m === 'POST') { $in = input(2000); $e = $email($in->email ?? ''); $role = ($in->role ?? '') === 'member' ? 'member' : 'admin'; if (!filter_var($e, FILTER_VALIDATE_EMAIL)) throw new ApiError(400, 'Skriv en gyldig e-postadresse'); if ($db->userByEmail($e)) throw new ApiError(409, 'Denne e-postadressen har allerede en bruker'); out(['path' => '/#/invitasjon/' . $db->invite($o, $e, $role)], 201); }
     if ($b === 'users' && $m === 'DELETE') { if ($c === $user['id']) throw new ApiError(400, 'Du kan ikke fjerne deg selv'); $db->removeUser($o, $c); ok(); }
   }
   if ($a === 'styles') {
@@ -110,13 +134,21 @@ function route(): void {
     if ($m === 'DELETE' && $b !== '') { $db->run('DELETE FROM ps_styles WHERE org=? AND id=?', $o, $b); ok(); }
   }
   if ($a === 'projects') {
-    if ($b === '') { if ($m === 'GET') out(array_map('numbers', $db->projects($o, cut($_GET['q'] ?? '', 100)))); if ($m === 'POST') { $i = (array)input(); if (empty($i['address']) && empty($i['id']) && empty($i['ref'])) throw new ApiError(400, 'Mangler adresse'); out(view($db->saveProject($o, $i))); } throw new ApiError(405, 'Ikke støttet'); }
+    if ($b === '') { if ($m === 'GET') out(array_map('numbers', $db->projects($o, cut($_GET['q'] ?? '', 100)))); if ($m === 'POST') { $i = (array)input(); if (empty($i['address']) && empty($i['id']) && empty($i['ref'])) throw new ApiError(400, 'Mangler adresse'); if (array_key_exists('formats', $i)) $i['formats'] = implode(',', array_intersect(is_array($i['formats']) ? $i['formats'] : explode(',', (string)$i['formats']), FORMATS)) ?: null; $p = $db->saveProject($o, $i); $new = $p['created'] === $p['updated'] && $p['status'] === 'new'; if ($new) notify($org, $p, 'project.created'); out(view($p, $org)); } throw new ApiError(405, 'Ikke støttet'); }
     $p = $db->project($o, $b); $id = $p['id'];
-    if ($c === '' && $m === 'GET') out(view($p, isset($_GET['scan'])) + ['files' => $db->files($id, 'export'), 'photos' => $db->files($id, 'photo')]); if ($c === '' && $m === 'DELETE') { $db->deleteProject($id); ok(); }
+    if ($c === '' && $m === 'GET') out(view($p, $org, isset($_GET['scan'])) + ['files' => $db->files($id, 'export'), 'photos' => $db->files($id, 'photo')]); if ($c === '' && $m === 'DELETE') { $db->deleteProject($id); ok(); }
     if ($c === 'plan' && $m === 'PUT') { $i = input(); $plan = check_plan($i->plan ?? null); if (!is_int($i->rev ?? null)) throw new ApiError(400, 'Mangler rev'); if (!$db->savePlan($id, $plan, warnings_in($i->plan), $i->rev, isset($i->style) ? cut($i->style, 80) : null)) throw new ApiError(409, 'Tegningen er endret et annet sted', ['rev' => (int)$db->project($o, $id)['rev']]); out(['rev' => $i->rev + 1]); }
-    if ($c === 'scan' && $m === 'PUT') { $i = input(40_000_000); if (!has_rooms($i->scan ?? null)) throw new ApiError(400, 'Skannen har ingen rom'); $db->saveScan($id, json($i->scan)); out(view($db->project($o, $id))); }
-    if ($c === 'drawing' && $m === 'PUT') { $i = input(); $plan = check_plan($i->plan ?? null); $db->saveDrawing($id, $plan, warnings_in($i->plan), cut($i->scan_at ?? '', 60)); out(view($db->project($o, $id))); }
-    if ($c === 'rebuild' && $m === 'POST') { if (!$p['scan']) throw new ApiError(400, 'Prosjektet har ingen skann'); $db->redraw($id); out(view($db->project($o, $id))); }
+    if ($c === 'scan' && $m === 'PUT') { $i = input(40_000_000); if (!has_rooms($i->scan ?? null)) throw new ApiError(400, 'Skannen har ingen rom'); $db->saveScan($id, json($i->scan)); $p = $db->project($o, $id); notify($org, $p, 'project.status'); out(view($p, $org)); }
+    if ($c === 'drawing' && $m === 'PUT') { $i = input(); $plan = check_plan($i->plan ?? null); if ($db->saveDrawing($id, $plan, warnings_in($i->plan), cut($i->scan_at ?? '', 60))) ai_start($db, $org, $id); out(view($db->project($o, $id), $org)); }
+    if ($c === 'rebuild' && $m === 'POST') { if (!$p['scan']) throw new ApiError(400, 'Prosjektet har ingen skann'); $db->redraw($id); out(view($db->project($o, $id), $org)); }
+    // Claude's checks. Each call works for up to 40 seconds; call again while ai_state is rooms or review.
+    if ($c === 'ai' && $m === 'POST') {
+      $i = json_decode(raw(1000)) ?: new stdClass();
+      if (($i->action ?? '') === 'restart') { if (!$p['plan']) throw new ApiError(400, 'Prosjektet har ingen tegning'); if (!ai_ready($org)) throw new ApiError(400, 'Claude er ikke slått på under Innstillinger'); if ((int)$p['edited']) throw new ApiError(409, 'Tegningen er redigert. Claude sjekker bare tegninger som ingen har endret.'); ai_start($db, $org, $id); }
+      out(in_array($db->project($o, $id)['ai_state'], ['rooms', 'review'], true) ? ai_work($db, $org, $id, long_run()) : ai_progress($db->project($o, $id)));
+    }
+    if ($c === 'share' && $m === 'POST') { $t = $p['share'] ?: token(18); $db->run('UPDATE ps_projects SET share=? WHERE id=?', $t, $id); out(['url' => base_url() . '/#/levering/' . $t]); }
+    if ($c === 'share' && $m === 'DELETE') { $db->run('UPDATE ps_projects SET share=NULL WHERE id=?', $id); ok(); }
     if ($c === 'files' || $c === 'photos') {
       $kind = $c === 'photos' ? 'photo' : 'export'; if ($m === 'GET' && $d === '') out($db->files($id, $kind)); if ($m === 'GET') send_file($db->file($id, $kind, $d)); if ($m === 'DELETE' && $d === '') { $db->clearFiles($id, $kind); ok(); }
       if ($m === 'PUT' && $d !== '') { $mime = strtolower(trim(explode(';', $_SERVER['CONTENT_TYPE'] ?? '')[0])); if (!in_array($mime, MIMES, true) || ($kind === 'photo' && $mime !== 'image/jpeg')) throw new ApiError(415, 'Filtypen støttes ikke'); $name = implode('/', array_map(fn($x) => mb_substr(preg_replace('/[^\w .()-]/u', '', $x), 0, 90), array_slice($seg, 3, 2))); if (trim($name, ' ./') === '') throw new ApiError(400, 'Ugyldig filnavn'); out($db->putFile($id, $kind, $name, $mime, upload($kind === 'photo' ? 5_000_000 : 80_000_000)), 201); }

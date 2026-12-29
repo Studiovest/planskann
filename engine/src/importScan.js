@@ -99,7 +99,7 @@ export function importScan(scan) {
     if (r.polygon) edges(r.polygon).forEach(e => (segsBy[r.session || ''] ||= []).push({ a: Math.atan2(e.u[1], e.u[0]), l: e.len }));
   }
   // Each scan session has its own coordinate system, so turn and place each one by itself.
-  const plan = newPlan(scanned.map(f => f.name)), move = {}, turns = {};
+  const plan = newPlan(scanned.map(f => f.name)), move = {}, turns = {}; plan.photos = [];
   let first = null;
   for (const [ses, segs] of Object.entries(segsBy)) {
     const at = turn => scanned.map(f => f.rooms.filter(r => r.polygon && (r.session || '') === ses).map(r => ({ in: !isOpenAir(typeFromName(r.name) || ''), p: r.polygon.map(q => rot(q, turn)) })));
@@ -130,6 +130,8 @@ export function importScan(scan) {
       floor.rooms.push(room);
       for (const k of ['door', 'window', 'opening']) for (const o of r[k + 's'] || []) pending.openings.push({ ...turned(o), kind: k });
       rr.objects.forEach(o => pending.objects.push({ ...o, room }));
+      // Where each photo was taken and which way the camera looked, so it can be matched to walls later.
+      for (const ph of r.photos || []) { const [x, y] = to([ph.x, ph.y]); plan.photos.push({ floor: fi, room: room.id, file: `${room.id}/${ph.name}`, x, y, heading: normAngle(ph.heading + turn), hfov: ph.hfov || 1.1 }); }
     }
     alignRooms(floor);
     floor.rooms.forEach(r => { r.polygon = tidyPolygon(r.polygon); });
@@ -170,4 +172,5 @@ export function shiftToOrigin(plan) {
     f.rooms.forEach(q => { q.polygon = q.polygon.map(([x, y]) => [r(x - x0), r(y - y0)]); });
     [...f.openings, ...f.fixtures, ...f.labels].forEach(o => { o.x = r(o.x - x0); o.y = r(o.y - y0); });
   }
+  for (const o of plan.photos || []) { o.x = r(o.x - x0); o.y = r(o.y - y0); o.heading = r(o.heading); }
 }

@@ -155,6 +155,7 @@ export function calibrate(plan, factor) {
     [...f.openings, ...f.fixtures, ...f.labels].forEach(o => { o.x *= factor; o.y *= factor; });
     f.walls.forEach(w => { w.a = w.a.map(v => v * factor); w.b = w.b.map(v => v * factor); });
     alignRooms(f, { tol: 0.01, rounds: 2 }); resnap(f);
+    (plan.photos || []).forEach(o => { o.x *= factor; o.y *= factor; });
     f.fixtures.forEach(x => snapFixture(f, x, 0.2, false));
   }
 }

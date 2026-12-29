@@ -11,6 +11,9 @@ const page = (demo, client = demo ? offices : []) => fs.readFileSync('web/index.
   .replace('<title>Planskann</title>', demo ? '<title>Planskann demo</title><meta name="claude:search" content="Demo of a desktop web app for floor plans. Manage homes, edit rooms, walls, doors and fixtures, design client styles, and deliver one JPG per floor. Uses sample homes.">' : '<title>Planskann</title>');
 fs.rmSync('dist', { recursive: true, force: true }); fs.mkdirSync('dist/site/api', { recursive: true });
 fs.writeFileSync('server/index.html', page(false)); fs.writeFileSync('dist/site/index.html', page(false)); fs.writeFileSync('dist/demo.html', page(true));
-for (const f of ['.htaccess', 'api/.htaccess', 'api/index.php', 'api/lib.php', 'api/store.php', 'api/cli.php']) fs.copyFileSync('server/' + f, 'dist/site/' + f);
+for (const f of ['.htaccess', 'api/.htaccess', 'api/index.php', 'api/lib.php', 'api/store.php', 'api/cli.php', 'api/ai.php']) fs.copyFileSync('server/' + f, 'dist/site/' + f);
 if (offices.length) fs.writeFileSync('dist/site/api/styles.json', JSON.stringify(offices));
+// The iPhone app turns scans into drawings itself, with the same engine, so no browser has to be open.
+const phone = (await esbuild.build({ entryPoints: ['engine/src/index.js'], bundle: true, format: 'iife', globalName: 'Planskann', minify: true, write: false, target: ['safari16'], banner: { js: 'var globalThis=this||globalThis;if(!globalThis.structuredClone)globalThis.structuredClone=function(v){return JSON.parse(JSON.stringify(v))};' } })).outputFiles[0].text;
+fs.mkdirSync('ios/Planskann/Resources', { recursive: true }); fs.writeFileSync('ios/Planskann/Resources/engine.js', phone);
 console.log('web', (page(false).length / 1024).toFixed(0), 'KB');

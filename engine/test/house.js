@@ -22,7 +22,8 @@ export function noisyScan(seed = 3, noise = 0.035) {
     const xs = poly.map(p => p[0]), ys = poly.map(p => p[1]), X0 = Math.min(...xs) - 0.2, X1 = Math.max(...xs) + 0.2, Y0 = Math.min(...ys) - 0.2, Y1 = Math.max(...ys) + 0.2;
     const near = ([x, y]) => x > X0 && x < X1 && y > Y0 && y < Y1;
     const surf = ([x, y, a, w]) => { const q = T([x + g(), y + g()]); return { x: q[0], y: q[1], angle: (a * Math.PI) / 180 + A + g(), w: w + g(), h: 2 }; };
-    return { id: `${i}-${name}`, name, polygon: poly.map(p => T([p[0] + g(), p[1] + g()])), walls: [], doors: name === 'Terrasse' ? [] : f.doors.filter(near).map(surf), windows: name === 'Terrasse' ? [] : f.windows.filter(near).map(surf), openings: name === 'Terrasse' ? [] : f.openings.filter(near).map(surf),
+    const mid = T([xs.reduce((a, b) => a + b) / xs.length, ys.reduce((a, b) => a + b) / ys.length]);
+    return { id: `${i}-${name}`, name, photos: [0, Math.PI].map((d, k) => ({ name: `${k + 1}.jpg`, x: mid[0], y: mid[1], heading: d + A, hfov: 1.1 })), polygon: poly.map(p => T([p[0] + g(), p[1] + g()])), walls: [], doors: name === 'Terrasse' ? [] : f.doors.filter(near).map(surf), windows: name === 'Terrasse' ? [] : f.windows.filter(near).map(surf), openings: name === 'Terrasse' ? [] : f.openings.filter(near).map(surf),
       objects: f.objects.filter(o => { let c = false; for (let a = 0, b = poly.length - 1; a < poly.length; b = a++) if ((poly[a][1] > o[2]) !== (poly[b][1] > o[2]) && o[1] < ((poly[b][0] - poly[a][0]) * (o[2] - poly[a][1])) / (poly[b][1] - poly[a][1]) + poly[a][0]) c = !c; return c; })
         .map(([category, x, y, w, d, a, h]) => { const q = T([x + g(), y + g()]); return { category, x: q[0], y: q[1], w: w + g(), d: d + g(), h, elev: h / 2, angle: (a * Math.PI) / 180 + A + g() }; }) };
   }) })) };
