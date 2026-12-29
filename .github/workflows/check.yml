@@ -20,9 +20,12 @@ jobs:
         with: { php-version: '${{ matrix.php }}', extensions: 'pdo_mysql, pdo_sqlite, curl, mbstring', coverage: none }
       - run: npm ci && npm run build
       - run: npm test
-      - name: Same tests on MariaDB
-        run: node --test server/test/*.test.js
-        env: { PLANSKANN_DB_HOST: 127.0.0.1, PLANSKANN_DB_NAME: ps_t, PLANSKANN_DB_USER: root, PLANSKANN_DB_PASSWORD: test }
+      - name: Same tests on MariaDB, each file on an empty database
+        run: |
+          mysql -h 127.0.0.1 -uroot -ptest -e "CREATE DATABASE ps_a"
+          PLANSKANN_DB_NAME=ps_t node --test server/test/server.test.js
+          PLANSKANN_DB_NAME=ps_a node --test server/test/ai.test.js
+        env: { PLANSKANN_DB_HOST: 127.0.0.1, PLANSKANN_DB_USER: root, PLANSKANN_DB_PASSWORD: test }
   ios:
     runs-on: macos-15
     steps:
