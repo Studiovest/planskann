@@ -14,19 +14,20 @@ const root = host.shadowRoot || host.attachShadow({ mode: 'open' }); root.innerH
 const $ = s => root.querySelector(s), cv = $('#cv'), panel = $('#panel'), off = new AbortController();
 const FONT_DATA = globalThis.__PLANSKANN_FONTS__ || {};
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
-const S = { plan: E.newPlan(), floor: 0, sel: null, view: { x: 0, y: 0, k: 60 }, tab: 'edit', place: null, styles: [], styleId: 'standard', undo: [], redo: [], project: {}, host: {}, cat: 'kjokken' };
+const S = { done: new Set(), seen: new Set(), plan: E.newPlan(), floor: 0, sel: null, view: { x: 0, y: 0, k: 60 }, tab: 'edit', place: null, styles: [], styleId: 'standard', undo: [], redo: [], project: {}, host: {}, cat: 'kjokken' };
 const floor = () => S.plan.floors[S.floor], style = () => S.styles.find(s => s.id === S.styleId) || S.styles[0];
 
 /* ---------- host ---------- */
 const studio = {
   view: () => ({ ...S.view, floor: S.floor, sel: S.sel }),
   load({ project = {}, plan, scan, styles, styleId, photos = [], host = {} }) {
-    S.project = project; S.host = host; S.photos = photos;
+    S.project = project; S.host = host; S.photos = photos; S.done = new Set(plan?.reviewed || []); S.seen = new Set();
+    (host.review?.items || []).forEach((i, n) => { i.key ||= `${n}:${i.text}`; });
     if (styles) S.styles = mergeStyles(styles);
     S.plan = plan ? structuredClone(plan) : (host.sample ? E.importScan(noisyScan()) : scan ? E.importScan(scan) : E.newPlan([project.firstFloor || '1.etasje']));
     S.plan.floors.forEach(f => { f.walls ||= []; f.labels ||= []; });
     S.styleId = S.styles.some(s => s.id === styleId) ? styleId : S.styles[0].id;
-    Object.assign(S, { floor: 0, sel: null, undo: [], redo: [], tab: host.tab || 'edit', place: null }); fit(); ready().then(draw); draw(); requestAnimationFrame(() => { fit(); draw(); });
+    Object.assign(S, { floor: 0, sel: null, undo: [], redo: [], tab: host.tab || 'edit', place: null }); S.warnOpen = !host.sample && open().length > 0; fit(); ready().then(draw); draw(); requestAnimationFrame(() => { fit(); draw(); });
   },
   flush() { clearTimeout(saveT); return { plan: S.plan, styleId: S.styleId, styles: S.styles, dirty: S.dirty }; },
   destroy() { off.abort(); clearTimeout(saveT); clearTimeout(saveStyles.t); shots?.forEach(f => URL.revokeObjectURL(f.url)); root.innerHTML = ''; },
@@ -54,7 +55,7 @@ function draw() {
   $('#floors').innerHTML = S.plan.floors.map((x, i) => `<button data-f="${i}" class="${i === S.floor ? 'on' : ''}">${esc(x.name)}</button>`).join('') + '<button data-f="+" aria-label="Ny etasje">+</button>';
   $('#undo').disabled = !S.undo.length; $('#redo').disabled = !S.redo.length;
   $('#hint').hidden = !S.place; if (S.place) { $('#hint').innerHTML = `${esc(S.place.hint)} <button>Avbryt</button>`; $('#hint button').onclick = () => { S.place = null; draw(); }; }
-  const w = S.plan.warnings || []; $('#warn').hidden = !w.length || S.tab !== 'edit' || !!S.place; $('#warn').textContent = `${w.length} å sjekke`;
+  const w = (S.plan.warnings || []).length + open().length; $('#warn').hidden = !w || S.tab !== 'edit' || !!S.place; $('#warn').textContent = `${w} å sjekke`;
   const paper = S.tab === 'style' || S.tab === 'export'; $('#page').hidden = !paper; cv.style.visibility = paper ? 'hidden' : '';
   if (paper) $('#page').innerHTML = E.renderPage(S.plan, S.floor, st, { measure }); else canvas(st, f);
   tabs(); drawPanel(); if (!paper) reveal();
@@ -76,6 +77,7 @@ function canvas(st = style(), f = floor()) {
     E.edges(p).forEach(e => { const a = toS(e.a), b = toS(e.b), m = [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2], on = s.kind === 'edge' && s.i === e.i; if (on) o += `<line x1="${a[0]}" y1="${a[1]}" x2="${b[0]}" y2="${b[1]}" stroke="#8B5A3A" stroke-width="6"/>`; if (e.len * v.k > 26 || on) o += circ(m, `e${e.i}`, 10, on ? 'style="fill:#8B5A3A"' : ''); });
     const b = E.bbox(p), c = toS([(b.x0 + b.x1) / 2, (b.y0 + b.y1) / 2]); o += `<g data-h="move"><circle cx="${c[0]}" cy="${c[1]}" r="17" fill="#8B5A3A"/><path d="M${c[0] - 8} ${c[1]}h16M${c[0]} ${c[1] - 8}v16" stroke="#fff" stroke-width="2.5"/></g>`;
   }
+  for (const x of f.fixtures) if (x.ai && !S.seen?.has(x.id)) { const [a, b] = toS([x.x, x.y]); o += `<g pointer-events="none"><circle cx="${a}" cy="${b}" r="13" fill="#d9a866" stroke="#fff" stroke-width="2"/><text x="${a}" y="${b + 4}" text-anchor="middle" font-size="11" font-weight="700" fill="#2b1d0e">AI</text></g>`; }
   cv.innerHTML = `<style>${d.css}</style><g transform="translate(${v.x} ${v.y}) scale(${v.k / px})">${d.body}</g>${o}`;
 }
 
@@ -151,9 +153,19 @@ const num = (n, k, v) => `<div class="num"><span>${n}</span><button data-a="dec"
 const btn = (a, n, c = '') => `<button class="btn ${c}" data-a="${a}">${n}</button>`;
 const OPEN = { door: 'Dør', double: 'Dobbeltdør', sliding: 'Skyvedør', window: 'Vindu', opening: 'Åpning', garage: 'Garasjeport' };
 let shots = null;
+/** Claude's findings that nobody has ticked off yet. */
+const open = () => (S.host.review?.items || []).filter(i => !S.done.has(i.key));
+const LEVEL = { error: 'Feil', check: 'Sjekk', added: 'Lagt til', info: 'Endret' };
+function checklist() {
+  const r = S.host.review || {}, items = open(), rooms = new Map(S.plan.floors.flatMap((f, fi) => f.rooms.map(x => [x.id, [fi, x]])));
+  let h = head('Sjekk dette') + (r.summary ? `<p class="note"><strong>Claude:</strong> ${esc(r.summary)}</p>` : '');
+  h += items.map(i => { const at = rooms.get(i.room); return `<div class="chk ${esc(i.level)}"><div><span class="lv">${LEVEL[i.level] || 'Sjekk'}</span>${at ? ` <span class="note">${esc(at[1].name)}</span>` : ''}<p>${esc(i.text)}</p></div><div class="row">${at ? `<button class="btn" data-goto="${esc(i.key)}">Vis</button>` : ''}<button class="btn" data-ok="${esc(i.key)}">OK</button></div></div>`; }).join('');
+  h += (S.plan.warnings || []).map(w => `<div class="chk check"><div><span class="lv">Skanner</span><p>${esc(w)}</p></div></div>`).join('');
+  return h + `<div class="row">${btn('warnDone', 'Alt er sjekket', 'pri')}</div>`;
+}
 function drawPanel() {
   const s = S.sel, t = target(); let h = '';
-  if (S.warnOpen) h = head('Sjekk dette') + (S.plan.warnings || []).map(w => `<p>${esc(w)}</p>`).join('') + `<div class="row">${btn('warnDone', 'Ferdig sjekket', 'pri')}</div>`;
+  if (S.warnOpen) h = checklist();
   else if (S.tab === 'room') h = head('Legg til rom') + `<div class="row">${Object.entries(E.ROOM_TYPES).map(([k, [n]]) => `<button class="chip" data-room="${k}">${n}</button>`).join('')}<button class="chip" data-room="label">Fri tekst</button></div>`;
   else if (S.tab === 'open') h = head('Legg til dør eller vindu') + `<div class="row">${Object.entries(OPEN).map(([k, n]) => `<button class="chip" data-open="${k}">${n}</button>`).join('')}</div>`;
   else if (S.tab === 'fix') h = head('Legg til innredning') + `<div class="row scroll">${Object.entries(E.FIXTURE_CATS).map(([k, n]) => `<button class="chip ${S.cat === k ? 'on' : ''}" data-cat="${k}">${n}</button>`).join('')}</div><div class="grid">${Object.entries(E.FIXTURES).filter(([, d]) => d.cat === S.cat).map(([k, d]) => { const m = Math.max(d.w, d.d) * 0.62; return `<button class="tile" data-fix="${k}"><svg viewBox="${-m} ${-m} ${2 * m} ${2 * m}"><style>#panel .f{fill:#fff;stroke:#222;stroke-width:${m / 28}}#panel .l{fill:none;stroke:#222;stroke-width:${m / 34}}#panel .w{fill:#222}#panel .dash{fill:none;stroke:#222;stroke-width:${m / 28};stroke-dasharray:${m / 9}}#panel .ft{fill:#222;font-family:sans-serif}</style>${d.draw(d.w, d.d).replaceAll('class="', `style="stroke-width:${(m / 30).toFixed(3)}" class="`)}</svg>${d.name}</button>`; }).join('')}</div>`;
@@ -188,12 +200,12 @@ function stylePanel() {
 }
 function exportPanel() {
   const n = S.plan.floors.filter(f => f.rooms.length).length;
-  return `<div class="head"><h2>${n} ${n === 1 ? 'etasje' : 'etasjer'} i stilen ${esc(style().name)}</h2></div><div class="row">${S.host.deliver ? btn('deliver', 'Lever plantegningene', 'pri') : ''}${btn('jpg', 'JPG per etasje', S.host.deliver ? '' : 'pri')}${S.host.demo ? '' : btn('pdf', 'PDF') + btn('svg', 'SVG')}</div>${S.host.demo ? '<p class="note">Eksempelbolig fra en simulert skann. Hold fingeren på et bilde for å lagre det.</p>' : ''}${shots ? `<div class="shots">${shots.map(f => `<figure>${f.mime === 'image/jpeg' ? `<img src="${f.url}" alt="${esc(f.name)}">` : ''}<figcaption><a download="${esc(f.name)}" href="${f.url}">${esc(f.name)}</a></figcaption></figure>`).join('')}</div>` : ''}`;
+  return `<div class="head"><h2>${n} ${n === 1 ? 'etasje' : 'etasjer'} i stilen ${esc(style().name)}</h2></div><div class="row">${S.host.deliver ? btn('deliver', `Lever ${(S.host.formats || ['jpg']).map(f => f.toUpperCase()).join(' + ')}`, 'pri') : ''}${btn('jpg', 'JPG per etasje', S.host.deliver ? '' : 'pri')}${S.host.demo ? '' : btn('png', 'PNG') + btn('pdf', 'PDF') + btn('svg', 'SVG')}</div>${S.host.demo ? '<p class="note">Eksempelbolig fra en simulert skann. Hold fingeren på et bilde for å lagre det.</p>' : ''}${shots ? `<div class="shots">${shots.map(f => `<figure>${f.mime === 'image/jpeg' ? `<img src="${f.url}" alt="${esc(f.name)}">` : ''}<figcaption><a download="${esc(f.name)}" href="${f.url}">${esc(f.name)}</a></figcaption></figure>`).join('')}</div>` : ''}`;
 }
 const cur = () => { const t = target(); return S.sel?.kind === 'fix' || S.sel?.kind === 'open' ? t : null; };
 const setNum = (k, v) => edit(() => { const t = cur(); if (!t) return; v = Math.max(k === 'w' ? 0.2 : 0.04, Math.min(12, v)); if (S.sel.kind === 'open') { t.w = v; E.snapOpening(floor(), t); } else { const o = { ...t }; resize(t, o, k === 'w' ? v : t.w, k === 'd' ? v : t.d); } });
 const ACT = {
-  close() { S.sel = null; S.floorPanel = false; S.warnOpen = false; S.tab = 'edit'; }, rebuild() { send({ type: 'rebuild' }); }, warnDone() { S.plan.warnings = []; S.warnOpen = false; save(); }, del: () => remove(),
+  close() { S.sel = null; S.floorPanel = false; S.warnOpen = false; S.tab = 'edit'; }, rebuild() { send({ type: 'rebuild' }); }, warnDone() { open().forEach(i => S.done.add(i.key)); S.plan.floors.forEach(f => f.fixtures.forEach(x => { if (x.ai) S.seen.add(x.id); })); S.plan.reviewed = [...S.done]; S.plan.warnings = []; S.warnOpen = false; save(); }, del: () => remove(),
   hide: () => edit(() => { target().hideName = !target().hideName; }), split: () => edit(() => { E.splitEdge(target(), S.sel.i); S.sel = { kind: 'room', id: S.sel.id }; }),
   calib() { const e = E.edges(target().polygon)[S.sel.i], v = parseFloat($('[data-len]').value.replace(',', '.')) / 100; if (!(v > 0.3) || v / e.len > 1.6 || v / e.len < 0.6) return toast('Sjekk målet – det avviker for mye'); edit(() => E.calibrate(S.plan, v / e.len)); fit(); toast(`Skalert ${(100 * (v / e.len - 1)).toFixed(1).replace('.', ',')} %`); },
   side: () => edit(() => { target().side *= -1; }), hinge: () => edit(() => { target().hinge *= -1; }), rot: () => edit(() => { target().angle = E.normAngle(target().angle + Math.PI / 2); }), rot15: () => edit(() => { target().angle = E.normAngle(target().angle + Math.PI / 12); }),
@@ -201,11 +213,15 @@ const ACT = {
   floorDel: () => edit(() => { S.plan.floors.splice(S.floor, 1); S.floor = Math.max(0, S.floor - 1); S.floorPanel = false; }),
   newStyle: () => addStyle(E.makeStyle({ id: E.uid(), name: 'Ny stil' })), copyStyle: () => addStyle({ ...structuredClone(style()), id: E.uid(), name: `${style().name} kopi` }),
   delStyle() { if (E.PRESETS.some(p => p.id === S.styleId)) return toast('Innebygde stiler kan ikke slettes'); S.styles = S.styles.filter(s => s.id !== S.styleId); S.styleId = S.styles[0].id; saveStyles(); save(); },
-  jpg: () => doExport('jpg'), pdf: () => doExport('pdf'), svg: () => doExport('svg'), deliver: () => doExport('jpg', true),
+  jpg: () => doExport('jpg'), png: () => doExport('png'), pdf: () => doExport('pdf'), svg: () => doExport('svg'), deliver: () => doExport(S.host.formats?.length ? S.host.formats : ['jpg'], true),
 };
 function addStyle(s) { S.styles.unshift(s); S.styleId = s.id; saveStyles(); save(); }
 const setStyle = fn => { fn(style()); saveStyles(); $('#page').innerHTML = E.renderPage(S.plan, S.floor, style(), { measure }); };
 panel.addEventListener('click', e => {
+  const ok = e.target.closest('[data-ok]'), go = e.target.closest('[data-goto]');
+  if (ok) { S.done.add(ok.dataset.ok); S.plan.reviewed = [...S.done]; save(); if (!open().length && !(S.plan.warnings || []).length) S.warnOpen = false; draw(); return; }
+  if (go) { const i = (S.host.review?.items || []).find(x => x.key === go.dataset.goto), fi = S.plan.floors.findIndex(f => f.rooms.some(r => r.id === i?.room)); if (fi < 0) return;
+    if (fi !== S.floor) { S.floor = fi; fit(); } const fx = i.fixture && S.plan.floors[fi].fixtures.find(x => x.id === i.fixture); if (fx) S.seen.add(fx.id); S.sel = fx ? { kind: 'fix', id: fx.id } : { kind: 'room', id: i.room }; S.warnOpen = false; S.tab = 'edit'; draw(); return; }
   const b = e.target.closest('button'); if (!b) return; const d = b.dataset;
   if (d.photo) { const l = $('#light'); l.hidden = false; l.innerHTML = `<img src="${esc(d.photo)}" alt="Bilde fra skannen">`; return l.focus(); }
   if (d.a === 'inc' || d.a === 'dec') return setNum(d.k, cur()[d.k] + (d.a === 'inc' ? 0.05 : -0.05));
@@ -240,21 +256,27 @@ function fontCss(st) {
 }
 async function ready() { const s = style(); if (s.fontData && !E.FONTS.includes(s.font)) { try { const f = new FontFace(s.font, `url(${s.fontData})`); document.fonts.add(await f.load()); } catch { toast('Skriften kunne ikke leses'); } } try { await Promise.all([400, 700].map(w => document.fonts.load(`${w} 20px "${s.font}"`))); } catch { /* falls back to sans-serif */ } }
 const b64 = u8 => { let s = ''; for (let i = 0; i < u8.length; i += 32768) s += String.fromCharCode(...u8.subarray(i, i + 32768)); return btoa(s); };
-async function jpeg(svg, W, H) {
+async function jpeg(svg, W, H, type = 'image/jpeg') {
   const im = new Image(); im.src = 'data:image/svg+xml;base64,' + b64(new TextEncoder().encode(svg)); await im.decode();
   const c = document.createElement('canvas'); c.width = W; c.height = H; const x = c.getContext('2d');
   // Safari can paint an SVG before its embedded font is ready, so paint, wait, and paint again.
   for (let i = 0; i < 2; i++) { x.fillStyle = '#fff'; x.fillRect(0, 0, W, H); x.drawImage(im, 0, 0, W, H); await new Promise(r => setTimeout(r, 160)); }
-  return new Uint8Array(await (await new Promise(r => c.toBlob(r, 'image/jpeg', 0.95))).arrayBuffer());
+  return new Uint8Array(await (await new Promise(r => c.toBlob(r, type, 0.95))).arrayBuffer());
 }
-async function doExport(kind, deliver = false) {
+async function doExport(kinds, deliver = false) {
+  const files = []; for (const k of [kinds].flat()) { const f = await render(k); if (!f) return; files.push(...f); }
+  shots?.forEach(f => URL.revokeObjectURL(f.url)); shots = files.filter(f => f.mime.startsWith('image/')).map(f => ({ name: f.name, mime: f.mime, url: URL.createObjectURL(new Blob([f.data], { type: f.mime })) })); S.tab = 'export'; draw();
+  send({ type: 'export', deliver, files }); toast(deliver ? 'Leveres …' : 'Ferdig');
+}
+async function render(kind) {
   const st = style(), [, W, H] = E.PAGES[st.page], idx = S.plan.floors.map((f, i) => i).filter(i => S.plan.floors[i].rooms.length); if (!idx.length) return toast('Ingen rom å eksportere');
   toast('Lager filer …'); await ready(); const base = (S.project.address || 'Plantegning').replace(/[^\wæøåÆØÅ .-]/g, '').trim(), files = [];
+  if (!idx.length) return null;
   const svgs = idx.map(i => ({ n: S.plan.floors[i].name.replace(/[^\wæøåÆØÅ .-]/g, ''), s: E.renderPage(S.plan, i, st, { measure, fontCss: fontCss(st) }) }));
   if (kind === 'svg') svgs.forEach(v => files.push({ name: `${base} - ${v.n}.svg`, mime: 'image/svg+xml', data: new TextEncoder().encode(v.s) }));
+  else if (kind === 'png') { for (const v of svgs) files.push({ name: `${base} - ${v.n}.png`, mime: 'image/png', data: await jpeg(v.s, W, H, 'image/png') }); }
   else { const js = []; for (const v of svgs) js.push({ ...v, w: W, h: H, data: await jpeg(v.s, W, H) }); if (kind === 'pdf') files.push({ name: `${base}.pdf`, mime: 'application/pdf', data: makePdf(js) }); else js.forEach(v => files.push({ name: `${base} - ${v.n}.jpg`, mime: 'image/jpeg', data: v.data })); }
-  shots?.forEach(f => URL.revokeObjectURL(f.url)); shots = files.map(f => ({ name: f.name, mime: f.mime, url: URL.createObjectURL(new Blob([f.data], { type: f.mime })) })); S.tab = 'export'; draw();
-  send({ type: 'export', deliver, files }); toast(deliver ? 'Leveres …' : 'Ferdig');
+  return files;
 }
 S.styles = mergeStyles([]);
 const ro = new ResizeObserver(() => { if (!g) { fit(); canvas(); } }); ro.observe(cv); off.signal.addEventListener('abort', () => ro.disconnect());
